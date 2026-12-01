@@ -119,3 +119,61 @@ func TestSourceReplaceAndRuneOffsets(t *testing.T) {
 		t.Fatalf("全文替换应一步撤销回原文：%q", s.Markdown())
 	}
 }
+
+func TestSourceOutlineAndWordCountDebounce(t *testing.T) {
+	app, _ := newTestApp(t)
+	useStubEditors(t)
+	app.adopt(app.files.Current(), "# 初始标题\n\n正文\n")
+	app.command("source")
+	view := ui.NewTester(app.View, 1100, 720)
+	view.Frame()
+	if !view.HasText("大纲：初始标题") {
+		t.Fatal("首帧应立即渲染大纲")
+	}
+	if app.statsWords != 6 {
+		t.Fatalf("首帧字数应立即计算：got %d, want 6", app.statsWords)
+	}
+
+	// 连续编辑在防抖窗口内不立即触发全量解析，避免阻塞输入帧。
+	source := app.active().editor.(*sourceEditor)
+	source.SetSelection(len([]rune(source.Text())), len([]rune(source.Text())))
+	source.HandleInput(nil, ui.InputEvent{Kind: ui.InputText, Text: "\n## 新增章节\n"})
+	view.Frame()
+	if app.outlineDirtyAt.IsZero() || app.statsDirtyAt.IsZero() {
+		t.Fatal("编辑后应进入防抖等待状态")
+	}
+	if view.HasText("大纲：新增章节") {
+		t.Fatal("防抖窗口内不应立即同步重算大纲")
+	}
+
+	// 模拟防抖到期后，下一帧自动刷新大纲与字数。
+	app.outlineDirtyAt = app.outlineDirtyAt.Add(-secondaryParseDelay)
+	app.statsDirtyAt = app.statsDirtyAt.Add(-secondaryParseDelay)
+	view.Frame()
+	if !view.HasText("大纲：新增章节") {
+		t.Fatal("防抖到期后应刷新大纲")
+	}
+	if app.statsWords != 10 {
+		t.Fatalf("防抖到期后应刷新字数：got %d, want 10", app.statsWords)
+	}
+
+	// 编辑后在防抖窗口内收起侧栏，应清掉 outlineDirtyAt，防止 nextFrameDelay 永久 16ms 空转。
+	source.SetSelection(len([]rune(source.Text())), len([]rune(source.Text())))
+	source.HandleInput(nil, ui.InputEvent{Kind: ui.InputText, Text: "\n## 收起前\n"})
+	view.Frame()
+	if app.outlineDirtyAt.IsZero() {
+		t.Fatal("编辑后应记录 outlineDirtyAt")
+	}
+	app.sidebar = 0
+	view.Frame()
+	if !app.outlineDirtyAt.IsZero() {
+		t.Fatal("侧栏隐藏后应清除未消费的 outlineDirtyAt")
+	}
+	// 打开设置页时 stats 与 outline 均不可见，两者防抖时间戳都应清空。
+	app.settingsOn = true
+	view.Frame()
+	if !app.statsDirtyAt.IsZero() || !app.outlineDirtyAt.IsZero() {
+		t.Fatal("设置页打开时应清除未消费的防抖时间戳")
+	}
+}
+

@@ -1,6 +1,7 @@
 package nativeeditor
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -56,6 +57,9 @@ func openable(url string) bool {
 
 // hotAt 返回内容坐标下的可点击内容，不考虑当前模式是否允许触发。
 func (e *Editor) hotAt(x, y float32) hot {
+	if e.sourceMode {
+		return hot{}
+	}
 	if bi, ok := e.taskAt(x, y); ok {
 		return hot{kind: hotTask, block: bi}
 	}
@@ -73,11 +77,13 @@ func (e *Editor) hotAt(x, y float32) hot {
 			return hot{kind: hotFootBack, value: f.foot}
 		}
 	}
-	for _, b := range e.lay.blocks {
-		if y < b.y || y >= b.y+b.h || x < b.x || x >= b.x+b.w {
-			continue
-		}
-		if b.raw {
+	blocks := e.lay.blocks
+	bi := sort.Search(len(blocks), func(i int) bool {
+		return blocks[i].y+blocks[i].h > y
+	})
+	for i := bi; i < len(blocks) && blocks[i].y <= y; i++ {
+		b := blocks[i]
+		if x >= b.x && x < b.x+b.w && b.raw {
 			if b.diagram != nil {
 				dx, dy := b.x+max(0, (b.w-b.diagram.Width)/2), b.y+8
 				if h, ok := b.diagram.HitTest(x-dx, y-dy); ok && openable(h.URL) {
@@ -86,29 +92,54 @@ func (e *Editor) hotAt(x, y float32) hot {
 			}
 			return hot{kind: hotRaw, block: b.index}
 		}
-		break
-	}
-	for _, ln := range e.lay.lines {
-		if y < ln.y || y >= ln.y+ln.height || len(ln.spans) == 0 {
+		if len(b.lines) == 0 {
 			continue
 		}
-		bx := e.blockBox(ln.block).x
-		for _, span := range ln.spans {
-			if len(span.glyphs) == 0 || span.footnote == "" && span.link == "" {
+		if b.kind != richtext.TableBlock {
+			start := sort.Search(len(b.lines), func(k int) bool {
+				ln := e.lay.lines[b.lines[k]]
+				return ln.y+ln.height > y
+			})
+			for k := start; k < len(b.lines); k++ {
+				ln := e.lay.lines[b.lines[k]]
+				if ln.y > y {
+					break
+				}
+				if h, ok := hotSpanInLine(b.x, ln, x); ok {
+					return h
+				}
+			}
+			continue
+		}
+		for _, idx := range b.lines {
+			ln := e.lay.lines[idx]
+			if y < ln.y || y >= ln.y+ln.height {
 				continue
 			}
-			if x < bx+span.glyphs[0].X || x >= bx+span.endX {
-				continue
-			}
-			if span.footnote != "" {
-				return hot{kind: hotFootRef, value: span.footnote, block: ln.block}
-			}
-			if span.linkSafe && openable(span.link) {
-				return hot{kind: hotLink, value: span.link, block: ln.block}
+			if h, ok := hotSpanInLine(b.x, ln, x); ok {
+				return h
 			}
 		}
 	}
 	return hot{}
+}
+
+func hotSpanInLine(bx float32, ln line, x float32) (hot, bool) {
+	for _, span := range ln.spans {
+		if len(span.glyphs) == 0 || span.footnote == "" && span.link == "" {
+			continue
+		}
+		if x < bx+span.glyphs[0].X || x >= bx+span.endX {
+			continue
+		}
+		if span.footnote != "" {
+			return hot{kind: hotFootRef, value: span.footnote, block: ln.block}, true
+		}
+		if span.linkSafe && openable(span.link) {
+			return hot{kind: hotLink, value: span.link, block: ln.block}, true
+		}
+	}
+	return hot{}, false
 }
 
 // clickable 报告在当前模式和修饰键下，单击 h 是否触发动作。
@@ -126,6 +157,11 @@ func (e *Editor) clickable(h hot, mods ui.Modifiers) bool {
 
 // updatePointer 按指针位置决定是否显示小手，返回是否有变化。
 func (e *Editor) updatePointer(x, y float32, mods ui.Modifiers) bool {
+	if e.sourceMode {
+		changed := e.hand
+		e.hand = false
+		return changed
+	}
 	hand := false
 	if !e.dragging {
 		switch h := e.hotAt(x, y); h.kind {

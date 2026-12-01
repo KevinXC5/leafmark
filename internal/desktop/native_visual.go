@@ -3,6 +3,7 @@ package desktop
 import (
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -477,6 +478,7 @@ func nativeEmptyOutline(c *ui.Context) {
 }
 
 func (a *nativeApp) viewOutline(c *ui.Context) {
+	a.outlineRendered = true
 	ui.Text(c, "当前文档").FontSize(scaled(c, 10)).TextColor(c.Theme().TextMuted).LetterSpacing(1.2).Padding(8, 4, 10, 4)
 	tab := a.active()
 	if tab == nil || tab.editor == nil {
@@ -484,13 +486,31 @@ func (a *nativeApp) viewOutline(c *ui.Context) {
 	}
 	markdown := tab.editor.Markdown()
 	isSource := sourceMode(tab)
-	if markdown != a.outlineMarkdown || isSource != a.outlineSource || a.outlineHeadings == nil {
-		a.outlineMarkdown, a.outlineSource = markdown, isSource
+	now := c.Now()
+	if tab.id != a.outlineTabID || isSource != a.outlineSource || a.outlineHeadings == nil {
+		a.outlineTabID, a.outlineMarkdown, a.outlineSource = tab.id, markdown, isSource
+		a.outlinePending, a.outlineDirtyAt = "", time.Time{}
 		if isSource {
 			a.outlineHeadings = nativeSourceOutline(markdown)
 		} else {
 			a.outlineHeadings = nativeOutline(markdown)
 		}
+	} else if markdown != a.outlineMarkdown {
+		if a.outlineDirtyAt.IsZero() || markdown != a.outlinePending {
+			a.outlinePending = markdown
+			a.outlineDirtyAt = now
+		}
+		if now.IsZero() || now.Sub(a.outlineDirtyAt) >= secondaryParseDelay {
+			a.outlineMarkdown = markdown
+			a.outlinePending, a.outlineDirtyAt = "", time.Time{}
+			if isSource {
+				a.outlineHeadings = nativeSourceOutline(markdown)
+			} else {
+				a.outlineHeadings = nativeOutline(markdown)
+			}
+		}
+	} else {
+		a.outlinePending, a.outlineDirtyAt = "", time.Time{}
 	}
 	headings := a.outlineHeadings
 	start, _ := tab.editor.Selection()
@@ -793,9 +813,24 @@ func (a *nativeApp) viewStatus(c *ui.Context) {
 	count := 0
 	status := "就绪"
 	if tab != nil && tab.editor != nil {
-		// 字数随原文缓存，避免每帧重新扫描整篇文档。
-		if markdown := tab.editor.Markdown(); markdown != a.statsMarkdown || a.statsWords < 0 {
-			a.statsMarkdown, a.statsWords = markdown, nativeWordCount(markdown)
+		a.statsRendered = true
+		// 字数随原文缓存并做短防抖，避免连续输入每帧重新扫描整篇文档。
+		markdown := tab.editor.Markdown()
+		now := c.Now()
+		if tab.id != a.statsTabID || a.statsWords < 0 {
+			a.statsTabID, a.statsMarkdown, a.statsWords = tab.id, markdown, nativeWordCount(markdown)
+			a.statsPending, a.statsDirtyAt = "", time.Time{}
+		} else if markdown != a.statsMarkdown {
+			if a.statsDirtyAt.IsZero() || markdown != a.statsPending {
+				a.statsPending = markdown
+				a.statsDirtyAt = now
+			}
+			if now.IsZero() || now.Sub(a.statsDirtyAt) >= secondaryParseDelay {
+				a.statsMarkdown, a.statsWords = markdown, nativeWordCount(markdown)
+				a.statsPending, a.statsDirtyAt = "", time.Time{}
+			}
+		} else {
+			a.statsPending, a.statsDirtyAt = "", time.Time{}
 		}
 		count = a.statsWords
 		doc, _ := a.document(tab.id)

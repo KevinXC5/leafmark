@@ -177,3 +177,42 @@ func TestSourcePaintsVisibleLinesAfterScroll(t *testing.T) {
 		t.Fatalf("滚到文末后视口里的文字没有画出来：文首 %d 像素，文末 %d 像素", top, end)
 	}
 }
+
+func TestSourceWrapCacheReusesUnchangedLines(t *testing.T) {
+	longLine := strings.Repeat("长行源码折行缓存验证 ", 25)
+	source := "首行\n" + longLine + "\n末行\n"
+	ed := NewPlainText(source)
+	view := ui.NewTester(ed.View, 500, 500)
+	view.Frame()
+	if len(ed.cache.sourceWraps) == 0 {
+		t.Fatal("首帧排版后应缓存源码逻辑行的折行结果")
+	}
+	beforeEntries := len(ed.cache.sourceWraps)
+
+	// 修改首行时，未改动的长行应命中折行缓存，只新增首行新文本的条目。
+	ed.SetSelection(0, 0)
+	ed.HandleInput(nil, ui.InputEvent{Kind: ui.InputText, Text: "改"})
+	view.Frame()
+	if got := len(ed.cache.sourceWraps); got != beforeEntries+1 {
+		t.Fatalf("编辑首行后折行缓存条目数异常：%d → %d（预期 +1）", beforeEntries, got)
+	}
+	if strings.Join(sourceLineTexts(ed), "") != strings.ReplaceAll("改"+source, "\n", "") {
+		t.Fatalf("折行缓存复用后正文内容不一致：%q", sourceLineTexts(ed))
+	}
+
+	// 源码模式指针命中应直接短路返回空热区。
+	if h := ed.hotAt(20, 20); h != (hot{}) {
+		t.Fatalf("源码模式 hotAt 应短路返回空热区，实际 %+v", h)
+	}
+	ed.hand = true
+	if !ed.updatePointer(20, 20, 0) || ed.hand {
+		t.Fatalf("源码模式 updatePointer 应清空手型光标，实际 hand=%v", ed.hand)
+	}
+
+	// 字号变化会触发 reset，折行缓存随之清空。
+	ed.cache.reset()
+	if len(ed.cache.sourceWraps) != 0 || len(ed.cache.agedWraps) != 0 {
+		t.Fatal("reset 应清空源码折行缓存")
+	}
+}
+

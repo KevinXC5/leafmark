@@ -144,9 +144,17 @@ type nativeApp struct {
 	navFilterKey    string
 	navFilterMap    map[string]bool
 	settingsSection string
+	outlineTabID    string
 	outlineMarkdown string
 	outlineSource   bool
+	outlinePending  string
+	outlineDirtyAt  time.Time
+	outlineRendered bool
+	statsTabID      string
 	statsMarkdown   string // 状态栏字数对应的原文
+	statsPending    string
+	statsDirtyAt    time.Time
+	statsRendered   bool
 	statsWords      int
 	outlineHeadings []nativeHeading
 

@@ -82,3 +82,27 @@ func TestInlineMathOrigin(t *testing.T) {
 		t.Fatalf("公式终点不属于严格内部，应返回 -1，实际 %d", got)
 	}
 }
+
+func TestPlainTextCacheAndMultibyteEdit(t *testing.T) {
+	doc := NewPlainText("叶笺🌿源码")
+	if got := doc.Text(); got != "叶笺🌿源码" || !doc.textValid {
+		t.Fatalf("纯文本 Text 缓存异常：got=%q valid=%v", got, doc.textValid)
+	}
+	// 在多字节 Emoji 后插入、换行并删除，验证字节偏移计算与缓存失效。
+	doc.Replace(Selection{Start: 3, End: 3}, "模式")
+	if doc.Text() != "叶笺🌿模式源码" {
+		t.Fatalf("折叠选区 Replace 插入不符：%q", doc.Text())
+	}
+	doc.Replace(Selection{Start: 5, End: 5}, "\n第二行")
+	if doc.Text() != "叶笺🌿模式\n第二行源码" {
+		t.Fatalf("含换行插入不符：%q", doc.Text())
+	}
+	doc.Delete(2, 3)
+	if doc.Text() != "叶笺模式\n第二行源码" {
+		t.Fatalf("删除 Emoji 后不符：%q", doc.Text())
+	}
+	if _, ok := doc.Undo(); !ok || doc.Text() != "叶笺🌿模式\n第二行源码" {
+		t.Fatalf("Undo 后 Text 缓存未刷新：%q", doc.Text())
+	}
+}
+

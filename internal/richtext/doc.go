@@ -176,9 +176,11 @@ type Document struct {
 	pending  *pendingMark
 	clean    bool
 	coalesce coalesceKind
-	rev      uint64 // 内容或格式每次变化递增，供排版和上层缓存失效判断
-	mdCache  string
-	mdValid  bool
+	rev       uint64 // 内容或格式每次变化递增，供排版和上层缓存失效判断
+	mdCache   string
+	mdValid   bool
+	textCache string
+	textValid bool
 }
 
 type coalesceKind int

@@ -2,10 +2,13 @@ package nativeeditor
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 	"leafmark/internal/richtext"
 )
+
+var emptySourceLine = []string{""}
 
 func placeCode(box *blockBox, code, lang string, fontSize float32, cache *shapeCache, lay *layout, source bool) float32 {
 	size := float32(14)
@@ -32,24 +35,41 @@ func placeCode(box *blockBox, code, lang string, fontSize float32, cache *shapeC
 		if wrap < 40 {
 			wrap = 40
 		}
+		if cap(box.lines) < len(parts) {
+			box.lines = make([]int, 0, len(parts))
+		}
+		if cap(lay.lines) < len(lay.lines)+len(parts) {
+			grown := make([]line, len(lay.lines), len(lay.lines)+len(parts))
+			copy(grown, lay.lines)
+			lay.lines = grown
+		}
 	}
+	ascent := m.Ascent + (lineH-m.Ascent-m.Descent)/2
 	runesBefore := 0
 	for _, part := range parts {
-		pieces := []string{part}
+		var pieces []string
 		if source {
-			pieces = wrapSource(cache, part, wrap, size)
+			if part == "" {
+				pieces = emptySourceLine
+			} else {
+				pieces = wrapSource(cache, part, wrap, size)
+			}
+		} else {
+			pieces = []string{part}
 		}
 		for pi, piece := range pieces {
-			ln := line{block: box.index, y: box.y + y, ascent: m.Ascent + (lineH-m.Ascent-m.Descent)/2, height: lineH, prefix: pad, text: piece, origin: box.origin + runesBefore, count: len([]rune(piece)), newline: pi == len(pieces)-1, fontSize: size, fontCode: true}
-			g := cache.shape(piece, size, false, false, true)
-			shiftGlyphs(g, pad)
-			ln.glyphs = g
-			if source {
-				ln.spans = sourceSpans(g, ln.origin, cache.sourceKinds)
-			} else {
-				ln.spans = codeSpans(g, piece, lang)
+			ln := line{block: box.index, y: box.y + y, ascent: ascent, height: lineH, prefix: pad, text: piece, origin: box.origin + runesBefore, count: utf8.RuneCountInString(piece), newline: pi == len(pieces)-1, fontSize: size, fontCode: true}
+			if piece != "" {
+				g := cache.shape(piece, size, false, false, true)
+				shiftGlyphs(g, pad)
+				ln.glyphs = g
+				if source {
+					ln.spans = sourceSpans(g, ln.origin, cache.sourceKinds)
+				} else {
+					ln.spans = codeSpans(g, piece, lang)
+				}
+				ln.width = advanceOf(g)
 			}
-			ln.width = advanceOf(g)
 			lay.lines = append(lay.lines, ln)
 			box.lines = append(box.lines, len(lay.lines)-1)
 			y += lineH
@@ -69,23 +89,26 @@ func placeCode(box *blockBox, code, lang string, fontSize float32, cache *shapeC
 }
 
 // wrapSource 把一行源码按栏宽折成多段，不拆 rune 簇。空行保留成一段。
+// 结果按逻辑行与版面参数缓存，编辑其他行时不重复执行二分塑形。
 func wrapSource(cache *shapeCache, part string, width, size float32) []string {
-	rs := []rune(part)
-	if len(rs) == 0 {
-		return []string{""}
+	if part == "" {
+		return emptySourceLine
 	}
-	var out []string
-	start := 0
-	for start < len(rs) {
-		rest := rs[start:]
-		fit := fitRunes(cache, styled{text: string(rest), code: true}, rest, width, size, false)
-		if fit <= 0 || fit > len(rest) {
-			fit = 1
+	return cache.wrapSourceCached(part, width, size, func() []string {
+		rs := []rune(part)
+		var out []string
+		start := 0
+		for start < len(rs) {
+			rest := rs[start:]
+			fit := fitRunes(cache, styled{code: true}, rest, width, size, false)
+			if fit <= 0 || fit > len(rest) {
+				fit = 1
+			}
+			out = append(out, string(rest[:fit]))
+			start += fit
 		}
-		out = append(out, string(rest[:fit]))
-		start += fit
-	}
-	return out
+		return out
+	})
 }
 
 // sourceKindTable 把着色区间展开成每个 rune 的种类。区间重叠时先出现的生效，与逐个区间查找一致。
@@ -104,26 +127,37 @@ func sourceKindTable(spans []SourceSpan, length int) []uint8 {
 }
 
 // sourceSpans 按着色表给一行源码着色。origin 是这一行在全文里的 rune 偏移，种类为 0 的不单独成段。
+// 各段直接引用 glyphs 的子切片，避免逐字形分配小切片。
 func sourceSpans(glyphs []ui.Glyph, origin int, kinds []uint8) []paintSpan {
 	if len(kinds) == 0 || len(glyphs) == 0 {
 		return nil
 	}
 	var out []paintSpan
-	for _, g := range glyphs {
+	spanStart := 0
+	curKind := uint8(0)
+	if at := origin + glyphs[0].Cluster; at >= 0 && at < len(kinds) {
+		curKind = kinds[at]
+	}
+	curEndX := glyphs[0].X + glyphs[0].Advance
+	for i := 1; i < len(glyphs); i++ {
+		g := glyphs[i]
 		kind := uint8(0)
 		if at := origin + g.Cluster; at >= 0 && at < len(kinds) {
 			kind = kinds[at]
 		}
 		end := g.X + g.Advance
-		if n := len(out); n > 0 && out[n-1].source == kind {
-			out[n-1].glyphs = append(out[n-1].glyphs, g)
-			if end > out[n-1].endX {
-				out[n-1].endX = end
+		if kind == curKind {
+			if end > curEndX {
+				curEndX = end
 			}
 			continue
 		}
-		out = append(out, paintSpan{glyphs: []ui.Glyph{g}, endX: end, source: kind})
+		out = append(out, paintSpan{glyphs: glyphs[spanStart:i], endX: curEndX, source: curKind})
+		spanStart = i
+		curKind = kind
+		curEndX = end
 	}
+	out = append(out, paintSpan{glyphs: glyphs[spanStart:], endX: curEndX, source: curKind})
 	return out
 }
 

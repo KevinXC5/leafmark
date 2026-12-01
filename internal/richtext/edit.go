@@ -65,11 +65,8 @@ func (d *Document) insertPlain(at int, text string, marks Mark, link *Link) int 
 		ns, _ := d.blockRange(bi + 1)
 		return ns + utf8.RuneCountInString(text)
 	case Code:
-		rs := []rune(b.Code)
-		if local > len(rs) {
-			local = len(rs)
-		}
-		b.Code = string(rs[:local]) + text + string(rs[local:])
+		byteAt := runeByteOffset(b.Code, local)
+		b.Code = b.Code[:byteAt] + text + b.Code[byteAt:]
 		b.dirty = true
 		return at + utf8.RuneCountInString(text)
 	case TableBlock:
@@ -235,15 +232,9 @@ func (d *Document) splitAt(at int) int {
 		return at + 1
 	}
 	if b.Kind == Code {
-		rs := []rune(b.Code)
-		local := at - start
-		if local < 0 {
-			local = 0
-		}
-		if local > len(rs) {
-			local = len(rs)
-		}
-		b.Code = string(rs[:local]) + "\n" + string(rs[local:])
+		local := max(0, at-start)
+		byteAt := runeByteOffset(b.Code, local)
+		b.Code = b.Code[:byteAt] + "\n" + b.Code[byteAt:]
 		b.dirty = true
 		return at + 1
 	}
@@ -455,15 +446,11 @@ func (d *Document) deleteInside(bi, start, end int) {
 			b.dirty = true
 		}
 	case Code:
-		rs := []rune(b.Code)
-		a, z := start-s0, end-s0
-		if a < 0 {
-			a = 0
-		}
-		if z > len(rs) {
-			z = len(rs)
-		}
-		b.Code = string(rs[:a]) + string(rs[z:])
+		a := max(0, start-s0)
+		z := max(a, end-s0)
+		byteA := runeByteOffset(b.Code, a)
+		byteZ := byteA + runeByteOffset(b.Code[byteA:], z-a)
+		b.Code = b.Code[:byteA] + b.Code[byteZ:]
 		b.dirty = true
 	default:
 		b.Runs = deleteRunRange(b.Runs, start-s0, end-s0)
@@ -672,10 +659,31 @@ func (d *Document) blockTextLength(b editBlock) int {
 	}
 }
 
+// runeByteOffset 返回字符串 s 中第 runeOffset 个 rune 的字节起点，避免整串转 []rune。
+func runeByteOffset(s string, runeOffset int) int {
+	if runeOffset <= 0 {
+		return 0
+	}
+	i := 0
+	for runeOffset > 0 && i < len(s) {
+		if s[i] < utf8.RuneSelf {
+			i++
+		} else {
+			_, size := utf8.DecodeRuneInString(s[i:])
+			i += size
+		}
+		runeOffset--
+	}
+	return i
+}
+
 // Replace 原子替换选区；结构边界与 Raw 上的替换保持原文。
 func (d *Document) Replace(sel Selection, text string) Selection {
 	if d.blocks[d.BlockIndexAt(d.clampAt(sel.Start))].Kind == TableBlock && strings.ContainsAny(text, "\n\r\t") {
 		return sel
+	}
+	if sel.Start == sel.End && text != "" {
+		return d.Insert(sel.Start, text)
 	}
 	return d.atomicEdit(sel, func(at int) Selection { return d.Insert(at, text) })
 }

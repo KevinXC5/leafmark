@@ -29,11 +29,13 @@ func (d *Document) reindex() {
 	d.invalidateCache()
 }
 
-// invalidateCache 在文档内容或格式变更时递增版本号并清除 Markdown 序列化缓存。
+// invalidateCache 在文档内容或格式变更时递增版本号并清除 Markdown 与纯文本缓存。
 func (d *Document) invalidateCache() {
 	d.rev++
 	d.mdValid = false
 	d.mdCache = ""
+	d.textValid = false
+	d.textCache = ""
 }
 
 // Revision 返回文档内容的单调版本号，每次编辑、格式变更或撤销重做都会递增。
@@ -104,10 +106,11 @@ func (d *Document) appendRuns(block, cell int, runs []Run) {
 }
 
 func (d *Document) appendRunes(s string, block, cell, run int) {
-	rs := []rune(s)
-	for off := range rs {
-		d.text = append(d.text, rs[off])
+	off := 0
+	for _, r := range s {
+		d.text = append(d.text, r)
 		d.index = append(d.index, span{block: block, cell: cell, run: run, off: off})
+		off++
 	}
 }
 
@@ -132,9 +135,17 @@ func (d *Document) appendTable(block int, tb *TableData) {
 	}
 }
 
-// Text 返回可见正文。块之间一个换行，末块后不加。
+// Text 返回可见正文。块之间一个换行，末块后不加。按文档版本号缓存，单块合法 UTF-8 纯文本零拷贝返回。
 func (d *Document) Text() string {
-	return string(d.text)
+	if !d.textValid {
+		if len(d.blocks) == 1 && d.blocks[0].Kind == Code && utf8.ValidString(d.blocks[0].Code) {
+			d.textCache = d.blocks[0].Code
+		} else {
+			d.textCache = string(d.text)
+		}
+		d.textValid = true
+	}
+	return d.textCache
 }
 
 // Len 返回纯文本的 rune 数。
@@ -277,6 +288,9 @@ func (d *Document) setCellRuns(b *editBlock, cell int, runs []Run) {
 
 // blockRange 返回块在纯文本中的半开区间，不含后面的结构换行。
 func (d *Document) blockRange(i int) (int, int) {
+	if len(d.blocks) == 1 && i == 0 && d.blocks[0].Kind != ReferenceDef {
+		return 0, len(d.text)
+	}
 	start, end := -1, -1
 	for at, sp := range d.index {
 		if sp.block != i {

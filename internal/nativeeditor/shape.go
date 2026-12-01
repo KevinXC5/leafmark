@@ -19,12 +19,14 @@ type shapeCache struct {
 	text  map[shapeKey][]ui.Glyph
 	// aged 是上一代塑形结果：text 写满后整代退到这里，仍在用的条目命中时搬回 text。
 	// 一帧里用到的字符串多于一代容量时也不会全部重新塑形。
-	aged     map[shapeKey][]ui.Glyph
-	advances map[shapeKey]float32
-	agedAdv  map[shapeKey]float32
-	family   string
-	lineHeight float32
-	weight     int
+	aged        map[shapeKey][]ui.Glyph
+	advances    map[shapeKey]float32
+	agedAdv     map[shapeKey]float32
+	sourceWraps map[sourceWrapKey][]string
+	agedWraps   map[sourceWrapKey][]string
+	family      string
+	lineHeight  float32
+	weight      int
 	// readingWidth 是正文栏的最大宽度，随设置里的阅读宽度变化。
 	readingWidth float32
 	// caret 是折叠光标的文档偏移（有选区时为 -1）：光标落在行内公式内部时显示源码。
@@ -48,8 +50,29 @@ type shapeKey struct {
 	text string
 }
 
+type sourceWrapKey struct {
+	size   int
+	width  int
+	family string
+	weight int
+	text   string
+}
+
 func newShapeCache() *shapeCache {
-	return &shapeCache{faces: map[faceKey]ui.Font{}, text: map[shapeKey][]ui.Glyph{}, advances: map[shapeKey]float32{}, family: defaultFontFamily, lineHeight: 1.4, weight: 400, readingWidth: readingWidth, caret: -1, maths: map[mathKey]*mathlayout.Box{}, diagrams: map[diagramKey]*diagram.Layout{}, diagramStyle: diagram.Style{Font: ui.Font{Family: "system-ui, sans-serif", Size: 16}}}
+	return &shapeCache{
+		faces:        map[faceKey]ui.Font{},
+		text:         map[shapeKey][]ui.Glyph{},
+		advances:     map[shapeKey]float32{},
+		sourceWraps:  map[sourceWrapKey][]string{},
+		family:       defaultFontFamily,
+		lineHeight:   1.4,
+		weight:       400,
+		readingWidth: readingWidth,
+		caret:        -1,
+		maths:        map[mathKey]*mathlayout.Box{},
+		diagrams:     map[diagramKey]*diagram.Layout{},
+		diagramStyle: diagram.Style{Font: ui.Font{Family: "system-ui, sans-serif", Size: 16}},
+	}
 }
 
 func (c *shapeCache) font(size float32, bold, italic, code bool) ui.Font {
@@ -94,6 +117,27 @@ func (c *shapeCache) shapeCached(text string, size float32, bold, italic, code b
 	return g
 }
 
+// wrapSourceCached 按逻辑行文本与版面参数缓存源码折行结果，未改动长行不必重复二分塑形。
+func (c *shapeCache) wrapSourceCached(part string, width, size float32, compute func() []string) []string {
+	k := sourceWrapKey{size: int(size * 100), width: int(width * 100), family: c.family, weight: c.weight, text: part}
+	if pieces, ok := c.sourceWraps[k]; ok {
+		return pieces
+	}
+	if pieces, ok := c.agedWraps[k]; ok {
+		if len(c.sourceWraps) >= shapeGeneration {
+			c.agedWraps, c.sourceWraps = c.sourceWraps, map[sourceWrapKey][]string{}
+		}
+		c.sourceWraps[k] = pieces
+		return pieces
+	}
+	pieces := compute()
+	if len(c.sourceWraps) >= shapeGeneration {
+		c.agedWraps, c.sourceWraps = c.sourceWraps, map[sourceWrapKey][]string{}
+	}
+	c.sourceWraps[k] = pieces
+	return pieces
+}
+
 // shapeGeneration 是一代字形缓存的条目数，两代合计是缓存上限。
 const shapeGeneration = 16384
 
@@ -103,6 +147,8 @@ func (c *shapeCache) reset() {
 	clear(c.aged)
 	clear(c.advances)
 	clear(c.agedAdv)
+	clear(c.sourceWraps)
+	clear(c.agedWraps)
 }
 
 func (c *shapeCache) metrics(size float32, bold, code bool) ui.FontMetrics {

@@ -89,6 +89,8 @@ func installNativeCloseHandler(win *mygo.Window, app *nativeApp) func() {
 func (a *nativeApp) View(c *ui.Context) {
 	a.applyTheme(c)
 	now := c.Now()
+	a.outlineRendered = false
+	a.statsRendered = false
 	edited := a.scheduleAutoSave(now)
 	if a.recoveryAt.IsZero() || now.Sub(a.recoveryAt) >= recoveryWriteInterval {
 		a.recoveryAt = now
@@ -120,6 +122,13 @@ func (a *nativeApp) View(c *ui.Context) {
 	a.viewPrompt(c)
 	a.viewRawEditor(c)
 	a.viewUpdateDialog(c)
+	// 面板本帧未渲染时清除未消费的防抖时间戳，避免 nextFrameDelay 陷入 60Hz 空转。
+	if !a.outlineRendered {
+		a.outlinePending, a.outlineDirtyAt = "", time.Time{}
+	}
+	if !a.statsRendered {
+		a.statsPending, a.statsDirtyAt = "", time.Time{}
+	}
 	// 编辑器输入在本帧内处理完毕；有活跃编辑或待自动保存时保持 250ms 响应，空闲时按外部文件检查周期唤醒。
 	c.After(a.nextFrameDelay(now, edited))
 	// 验证只在真实帧构建完成后插入操作，不走网页。
@@ -132,6 +141,7 @@ const (
 	nativeLightPaper      = "#faf9f5"
 	nativeDarkPaper       = "#242220"
 	activeFrameInterval   = 250 * time.Millisecond
+	secondaryParseDelay   = 200 * time.Millisecond
 	recoveryWriteInterval = 2 * time.Second
 )
 
@@ -165,12 +175,27 @@ func (a *nativeApp) hasPendingAutoSave() bool {
 }
 
 // nextFrameDelay 计算下一次定时唤醒的间隔：活跃编辑或待自动保存保持 250ms；
-// 完全空闲时按外部文件检查或恢复落盘的剩余时间注册，避免 4Hz 空转。
+// 有待刷新的防抖大纲/字数时按剩余防抖时间唤醒；完全空闲时按外部文件检查或恢复落盘的剩余时间注册。
 func (a *nativeApp) nextFrameDelay(now time.Time, edited bool) time.Duration {
-	if edited || a.hasPendingEdit() || a.hasPendingAutoSave() {
-		return activeFrameInterval
-	}
 	delay := externalInterval
+	if edited || a.hasPendingEdit() || a.hasPendingAutoSave() {
+		delay = activeFrameInterval
+	}
+	for _, dirtyAt := range []time.Time{a.outlineDirtyAt, a.statsDirtyAt} {
+		if dirtyAt.IsZero() {
+			continue
+		}
+		rem := secondaryParseDelay - now.Sub(dirtyAt)
+		if rem <= 0 {
+			return 16 * time.Millisecond
+		}
+		if rem < delay {
+			delay = rem
+		}
+	}
+	if delay == activeFrameInterval {
+		return delay
+	}
 	if !a.externalAt.IsZero() {
 		if rem := externalInterval - now.Sub(a.externalAt); rem > 0 && rem < delay {
 			delay = rem
