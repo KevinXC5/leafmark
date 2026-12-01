@@ -73,12 +73,22 @@ func (d *Document) FootnoteTarget(label string, back bool) (int, bool) {
 
 func numberFootnotes(d *Document) {
 	numbers := map[string]int{}
-	for _, b := range d.blocks {
-		for _, r := range b.Runs {
+	visit := func(runs []Run) {
+		for _, r := range runs {
 			if r.Link != nil && r.Link.Footnote != "" {
 				label := r.Link.Footnote
 				if numbers[label] == 0 {
 					numbers[label] = len(numbers) + 1
+				}
+			}
+		}
+	}
+	for _, b := range d.blocks {
+		visit(b.Runs)
+		if b.Table != nil {
+			for _, row := range b.Table.Rows {
+				for _, cell := range row {
+					visit(cell.Runs)
 				}
 			}
 		}

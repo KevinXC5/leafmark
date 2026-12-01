@@ -30,6 +30,9 @@ func (d *Document) Insert(at int, text string) Selection {
 	if text == "" || d.rawCaret(at) || (d.blocks[d.BlockIndexAt(at)].Kind == TableBlock && strings.ContainsAny(text, "\n\t\r")) {
 		return Selection{Start: at, End: at}
 	}
+	if d.InlineMathOrigin(at) >= 0 && (strings.Contains(text, "$") || strings.ContainsAny(text, "\n\r")) {
+		return Selection{Start: at, End: at}
+	}
 	marks, link := d.typingStyle(at)
 	d.rememberType(Selection{Start: at, End: at})
 	parts := strings.Split(text, "\n")
@@ -40,6 +43,9 @@ func (d *Document) Insert(at int, text string) Selection {
 		}
 		if part != "" {
 			p = d.insertPlain(p, part, marks, link)
+			if i+1 < len(parts) {
+				d.reindex()
+			}
 		}
 	}
 	d.reindex()
@@ -58,6 +64,12 @@ func (d *Document) insertPlain(at int, text string, marks Mark, link *Link) int 
 		local = 0
 	}
 	switch b.Kind {
+	case ReferenceDef:
+		nb := editBlock{Block: Block{Kind: Paragraph, Runs: []Run{{Text: text}}}, dirty: true}
+		d.blocks = insertEdit(d.blocks, bi, nb)
+		d.reindex()
+		ns, _ := d.blockRange(bi)
+		return ns + utf8.RuneCountInString(text)
 	case Image, Horizontal, Raw:
 		nb := editBlock{Block: Block{Kind: Paragraph, Runs: []Run{{Text: text}}}, dirty: true}
 		d.blocks = insertEdit(d.blocks, bi+1, nb)
@@ -232,6 +244,7 @@ func (d *Document) splitAt(at int) int {
 		marks, link := d.typingStyle(at)
 		b.Runs = insertRuns(b.Runs, local, "\n", marks, link)
 		b.dirty = true
+		d.reindex()
 		return at + 1
 	}
 	if b.Kind == Code {
@@ -245,10 +258,22 @@ func (d *Document) splitAt(at int) int {
 		}
 		b.Code = string(rs[:local]) + "\n" + string(rs[local:])
 		b.dirty = true
+		d.reindex()
 		return at + 1
 	}
 	if len(b.Containers) > 0 && runCount(b.Runs) == 0 {
 		d.leaveContainer(bi)
+		d.reindex()
+		return at
+	}
+	if len(b.Containers) == 0 && (b.Kind == List || b.Kind == Task) && runCount(b.Runs) == 0 {
+		b.Kind = Paragraph
+		b.Level = 0
+		b.Ordered = false
+		b.Start = 0
+		b.Checked = false
+		b.indent = ""
+		b.dirty = true
 		d.reindex()
 		return at
 	}
@@ -267,7 +292,11 @@ func (d *Document) splitAt(at int) int {
 	if kind == Heading {
 		kind, level = Paragraph, 0
 	}
-	nb := editBlock{Block: Block{Kind: kind, Level: level, Ordered: b.Ordered, Start: b.Start + 1, Runs: tail}, dirty: true, gap: b.gap, indent: b.indent}
+	nextStart := 0
+	if b.Ordered {
+		nextStart = max(1, b.Start) + 1
+	}
+	nb := editBlock{Block: Block{Kind: kind, Level: level, Ordered: b.Ordered, Start: nextStart, Runs: tail}, dirty: true, gap: b.gap, indent: b.indent}
 	b.gap = ""
 	nb.group = b.group
 	nb.Containers = append([]Container(nil), b.Containers...)
@@ -285,13 +314,22 @@ func (d *Document) splitAt(at int) int {
 				insertAt++
 			}
 		}
+		if insertAt > bi+1 {
+			nb.gap = d.blocks[insertAt-1].gap
+			d.blocks[insertAt-1].gap = ""
+		}
 		d.dirtyGroup(bi)
 		d.blocks = insertEdit(d.blocks, insertAt, nb)
 		d.reindex()
 		ns, _ := d.blockRange(insertAt)
 		return ns
 	}
-	b.source = ""
+	if b.group != 0 {
+		b.source = trailingLineBreak(b.source)
+		d.dirtyGroup(bi)
+	} else {
+		b.source = ""
+	}
 	d.blocks = insertEdit(d.blocks, bi+1, nb)
 	d.reindex()
 	ns, _ := d.blockRange(bi + 1)
@@ -333,7 +371,7 @@ func sliceRuns(runs []Run, from, to int) []Run {
 // Split 在 at 处换行。
 func (d *Document) Split(at int) Selection {
 	at = d.clampAt(at)
-	if d.rawCaret(at) || d.blocks[d.BlockIndexAt(at)].Kind == TableBlock {
+	if d.rawCaret(at) || d.InlineMathOrigin(at) >= 0 || d.blocks[d.BlockIndexAt(at)].Kind == TableBlock {
 		return Selection{Start: at, End: at}
 	}
 	d.remember(Selection{Start: at, End: at})
@@ -380,13 +418,26 @@ func (d *Document) Delete(start, end int) Selection {
 		return Selection{Start: start, End: start}
 	}
 	bi := d.BlockIndexAt(end)
-	if end-start == 1 && bi >= 0 && len(d.blocks[bi].Containers) > 0 {
+	if end-start == 1 && bi >= 0 && start < len(d.text) && d.text[start] == '\n' && d.index[start].gap {
 		blockStart, _ := d.blockRange(bi)
-		if end == blockStart && start < len(d.text) && d.text[start] == '\n' {
-			d.remember(Selection{start, end})
-			d.leaveContainer(bi)
-			d.reindex()
-			return d.noteAfter(Selection{end, end})
+		if end == blockStart {
+			if len(d.blocks[bi].Containers) > 0 {
+				d.remember(Selection{start, end})
+				d.leaveContainer(bi)
+				d.reindex()
+				return d.noteAfter(Selection{end, end})
+			}
+			leftIdx := d.index[start].block
+			if leftIdx >= 0 && leftIdx < bi && textKind(d.blocks[leftIdx].Kind) && textKind(d.blocks[bi].Kind) {
+				d.remember(Selection{start, end})
+				left, right := &d.blocks[leftIdx], &d.blocks[bi]
+				left.Runs = mergeRuns(append(cloneRuns(left.Runs), right.Runs...))
+				left.gap = right.gap
+				left.dirty = true
+				d.blocks = append(d.blocks[:bi], d.blocks[bi+1:]...)
+				d.reindex()
+				return d.noteAfter(Selection{Start: start, End: start})
+			}
 		}
 	}
 	d.remember(Selection{Start: start, End: end})
@@ -396,18 +447,91 @@ func (d *Document) Delete(start, end int) Selection {
 		d.reindex()
 		return d.noteAfter(Selection{Start: start, End: start})
 	}
-	left, right := &d.blocks[bs], d.blocks[be]
+	for i := bs; i <= be && i < len(d.blocks); i++ {
+		if d.blocks[i].group != 0 {
+			d.dirtyGroup(i)
+		}
+	}
+	left, right := &d.blocks[bs], &d.blocks[be]
 	ls, _ := d.blockRange(bs)
 	rs, _ := d.blockRange(be)
+	rightGap := right.gap
 	if textKind(left.Kind) {
-		tail := []Run{}
+		head := sliceRuns(left.Runs, 0, start-ls)
 		if textKind(right.Kind) {
-			tail = sliceRuns(right.Runs, end-rs, runCount(right.Runs))
+			tail := sliceRuns(right.Runs, end-rs, runCount(right.Runs))
+			left.Runs = mergeRuns(append(head, tail...))
+			left.gap = rightGap
+			left.dirty = true
+			d.blocks = append(d.blocks[:bs+1], d.blocks[be+1:]...)
+		} else if right.Kind == Code {
+			codeRS := []rune(right.Code)
+			cut := max(0, min(end-rs, len(codeRS)))
+			left.Runs = head
+			left.dirty = true
+			if cut < len(codeRS) {
+				right.Code = string(codeRS[cut:])
+				right.dirty = true
+				d.blocks = append(d.blocks[:bs+1], d.blocks[be:]...)
+			} else {
+				left.gap = rightGap
+				d.blocks = append(d.blocks[:bs+1], d.blocks[be+1:]...)
+			}
+		} else {
+			left.Runs = head
+			left.gap = rightGap
+			left.dirty = true
+			d.blocks = append(d.blocks[:bs+1], d.blocks[be+1:]...)
 		}
-		left.Runs = mergeRuns(append(sliceRuns(left.Runs, 0, start-ls), tail...))
-		left.dirty = true
+		if bs < len(d.blocks) && d.blocks[bs].group != 0 {
+			d.dirtyGroup(bs)
+		}
+	} else {
+		keepLeft := true
+		switch left.Kind {
+		case Code:
+			codeRS := []rune(left.Code)
+			cut := max(0, min(start-ls, len(codeRS)))
+			left.Code = string(codeRS[:cut])
+			left.dirty = true
+		case Image, Horizontal:
+			if start <= ls {
+				keepLeft = false
+			}
+		}
+		keepRight := false
+		if textKind(right.Kind) {
+			tail := sliceRuns(right.Runs, end-rs, runCount(right.Runs))
+			if len(tail) > 0 || keepLeft {
+				right.Runs = tail
+				right.dirty = true
+				keepRight = true
+			}
+		} else if right.Kind == Code {
+			codeRS := []rune(right.Code)
+			cut := max(0, min(end-rs, len(codeRS)))
+			if cut < len(codeRS) {
+				right.Code = string(codeRS[cut:])
+				right.dirty = true
+				keepRight = true
+			}
+		}
+		if keepLeft && !keepRight {
+			left.gap = rightGap
+		}
+		if !keepLeft && !keepRight && bs > 0 {
+			d.blocks[bs-1].gap = rightGap
+		}
+		headEnd := bs + 1
+		if !keepLeft {
+			headEnd = bs
+		}
+		tailStart := be + 1
+		if keepRight {
+			tailStart = be
+		}
+		d.blocks = append(d.blocks[:headEnd], d.blocks[tailStart:]...)
 	}
-	d.blocks = append(d.blocks[:bs+1], d.blocks[be+1:]...)
 	if len(d.blocks) == 0 {
 		d.blocks = []editBlock{{Block: Block{Kind: Paragraph}, dirty: true}}
 	}
@@ -420,6 +544,11 @@ func (d *Document) blockAt(at int) int {
 		return 0
 	}
 	if at >= len(d.index) {
+		for i := len(d.blocks) - 1; i >= 0; i-- {
+			if d.blocks[i].Kind != ReferenceDef {
+				return i
+			}
+		}
 		if len(d.blocks) == 0 {
 			return 0
 		}
@@ -444,9 +573,15 @@ func (d *Document) deleteInside(bi, start, end int) {
 	s0, _ := d.blockRange(bi)
 	switch b.Kind {
 	case Raw, Image, Horizontal:
+		gap := b.gap
+		if b.group != 0 {
+			d.dirtyGroup(bi)
+		}
 		d.blocks = append(d.blocks[:bi], d.blocks[bi+1:]...)
 		if len(d.blocks) == 0 {
 			d.blocks = []editBlock{{Block: Block{Kind: Paragraph}, dirty: true}}
+		} else if bi == len(d.blocks) && bi > 0 {
+			d.blocks[bi-1].gap = gap
 		}
 	case TableBlock:
 		cell, local := d.tableCaret(bi, start)
@@ -506,12 +641,87 @@ func (d *Document) SetBlock(sel Selection, kind Kind, level int) {
 		d.blocks[bi].Runs = []Run{{Text: d.blocks[bi].Code}}
 		d.blocks[bi].Code = ""
 	}
-	d.blocks[bi].Kind = kind
-	d.blocks[bi].Level = level
-	if kind != List {
-		d.blocks[bi].Ordered = false
+	b := &d.blocks[bi]
+	if ci := listContext(*b); ci >= 0 {
+		if kind == List || kind == Task {
+			id := b.Containers[ci].ID
+			for j := range d.blocks {
+				if len(d.blocks[j].Containers) > ci && d.blocks[j].Containers[ci].ID == id {
+					d.blocks[j].Containers[ci].Kind = kind
+					if kind == Task {
+						d.blocks[j].Containers[ci].Ordered = false
+					} else {
+						d.blocks[j].Containers[ci].Checked = false
+					}
+					refreshContainerBlock(&d.blocks[j])
+					d.blocks[j].dirty = true
+				}
+			}
+		} else {
+			b.Containers = append(append([]Container(nil), b.Containers[:ci]...), b.Containers[ci+1:]...)
+			for k := range b.Containers {
+				b.Containers[k].Level = k + 1
+			}
+			b.Kind = kind
+			b.Level = level
+			b.Ordered = false
+			b.Checked = false
+			b.indent = ""
+		}
+		d.dirtyGroup(bi)
+		d.reindex()
+		return
 	}
-	d.blocks[bi].dirty = true
+	b.Kind = kind
+	b.Level = level
+	if kind != List {
+		b.Ordered = false
+	}
+	if kind != Task {
+		b.Checked = false
+	}
+	if kind != List && kind != Task {
+		b.indent = ""
+	}
+	b.dirty = true
+	d.reindex()
+}
+
+// SetList 把光标所在块转为无序或有序列表，整个操作是一步撤销。
+func (d *Document) SetList(sel Selection, level int, ordered bool) {
+	bi := d.BlockIndexAt(d.clampAt(sel.Start))
+	if bi < 0 || bi >= len(d.blocks) || (!textKind(d.blocks[bi].Kind) && d.blocks[bi].Kind != Code) {
+		return
+	}
+	b := &d.blocks[bi]
+	if b.Kind == List && b.Level == level && b.Ordered == ordered {
+		return
+	}
+	d.remember(sel)
+	if b.Kind == Code {
+		b.Runs = []Run{{Text: b.Code}}
+		b.Code = ""
+	}
+	if ci := listContext(*b); ci >= 0 {
+		id := b.Containers[ci].ID
+		for j := range d.blocks {
+			if len(d.blocks[j].Containers) > ci && d.blocks[j].Containers[ci].ID == id {
+				d.blocks[j].Containers[ci].Kind = List
+				d.blocks[j].Containers[ci].Ordered = ordered
+				d.blocks[j].Containers[ci].Checked = false
+				refreshContainerBlock(&d.blocks[j])
+				d.blocks[j].dirty = true
+			}
+		}
+		d.dirtyGroup(bi)
+		d.reindex()
+		return
+	}
+	b.Kind = List
+	b.Level = level
+	b.Ordered = ordered
+	b.Checked = false
+	b.dirty = true
 	d.reindex()
 }
 
@@ -520,8 +730,23 @@ func (d *Document) SetOrdered(blockIndex int, ordered bool) {
 	if blockIndex < 0 || blockIndex >= len(d.blocks) || d.blocks[blockIndex].Kind != List {
 		return
 	}
-	d.remember(Selection{})
+	if d.blocks[blockIndex].Ordered == ordered {
+		return
+	}
+	at, _ := d.blockRange(blockIndex)
+	d.remember(Selection{Start: at, End: at})
 	d.blocks[blockIndex].Ordered = ordered
+	if ci := listContext(d.blocks[blockIndex]); ci >= 0 {
+		id := d.blocks[blockIndex].Containers[ci].ID
+		for j := range d.blocks {
+			if len(d.blocks[j].Containers) > ci && d.blocks[j].Containers[ci].ID == id {
+				d.blocks[j].Containers[ci].Ordered = ordered
+				refreshContainerBlock(&d.blocks[j])
+				d.blocks[j].dirty = true
+			}
+		}
+		d.dirtyGroup(blockIndex)
+	}
 	d.blocks[blockIndex].dirty = true
 	d.invalidateCache()
 }
@@ -531,7 +756,11 @@ func (d *Document) SetChecked(blockIndex int, checked bool) {
 	if blockIndex < 0 || blockIndex >= len(d.blocks) || d.blocks[blockIndex].Kind != Task {
 		return
 	}
-	d.remember(Selection{})
+	if d.blocks[blockIndex].Checked == checked {
+		return
+	}
+	at, _ := d.blockRange(blockIndex)
+	d.remember(Selection{Start: at, End: at})
 	d.blocks[blockIndex].Checked = checked
 	if ci := listContext(d.blocks[blockIndex]); ci >= 0 {
 		id := d.blocks[blockIndex].Containers[ci].ID
@@ -553,6 +782,7 @@ func (d *Document) InsertImage(at int, alt, url string) Selection {
 	at = d.clampAt(at)
 	d.remember(Selection{Start: at, End: at})
 	bi := d.BlockIndexAt(at)
+	d.splitGroupAfter(bi)
 	nb := editBlock{Block: Block{Kind: Image, Alt: alt, URL: url}, dirty: true}
 	d.blocks = insertEdit(d.blocks, bi+1, nb)
 	d.reindex()
@@ -577,18 +807,69 @@ func (d *Document) SliceMarkdown(sel Selection) string {
 		b := &d.blocks[bs]
 		s0, _ := d.blockRange(bs)
 		if textKind(b.Kind) {
-			return plainRuns(sliceRuns(b.Runs, sel.Start-s0, sel.End-s0))
+			var buf strings.Builder
+			writeRunsMD(&buf, sliceRuns(b.Runs, sel.Start-s0, sel.End-s0))
+			return buf.String()
+		}
+		if b.Kind == Image || b.Kind == Horizontal || b.Kind == Raw {
+			var buf strings.Builder
+			writeBlockMD(&buf, b)
+			return buf.String()
 		}
 		return string(d.text[sel.Start:sel.End])
 	}
-	var b strings.Builder
+	var parts []string
 	for i := bs; i <= be && i < len(d.blocks); i++ {
-		if i > bs {
-			b.WriteString("\n\n")
+		bl := d.blocks[i]
+		if bl.Kind == ReferenceDef {
+			continue
 		}
-		writeBlockMD(&b, &d.blocks[i])
+		s0, e0 := d.blockRange(i)
+		var part strings.Builder
+		partialStart := i == bs && sel.Start > s0
+		partialEnd := i == be && sel.End < e0
+		if partialStart || partialEnd {
+			switch {
+			case textKind(bl.Kind):
+				from, to := 0, runCount(bl.Runs)
+				if partialStart {
+					from = sel.Start - s0
+				}
+				if partialEnd {
+					to = sel.End - s0
+				}
+				runs := sliceRuns(bl.Runs, from, to)
+				if len(runs) == 0 {
+					continue
+				}
+				writeRunsMD(&part, runs)
+			case bl.Kind == Code:
+				rs := []rune(bl.Code)
+				from, to := 0, len(rs)
+				if partialStart {
+					from = min(max(0, sel.Start-s0), len(rs))
+				}
+				if partialEnd {
+					to = min(max(0, sel.End-s0), len(rs))
+				}
+				if from >= to {
+					continue
+				}
+				part.WriteString(string(rs[from:to]))
+			default:
+				if partialStart || (partialEnd && sel.End <= s0) {
+					continue
+				}
+				writeBlockMD(&part, &bl)
+			}
+		} else {
+			writeBlockMD(&part, &bl)
+		}
+		if s := part.String(); s != "" {
+			parts = append(parts, s)
+		}
 	}
-	return b.String()
+	return strings.Join(parts, "\n\n")
 }
 
 // Paste 在 at 粘贴 Markdown 片段。
@@ -609,7 +890,40 @@ func (d *Document) Paste(at int, markdown string) Selection {
 		return d.Insert(at, frag.Text())
 	}
 	if !textKind(d.blocks[bi].Kind) {
-		return Selection{at, at}
+		// 落在图片或分隔线等非文本块上时，将粘贴内容插在其后（ReferenceDef 插在其前）。
+		d.remember(Selection{at, at})
+		pieces := cloneEdit(frag.blocks)
+		d.remapFragmentIDs(pieces)
+		insertAt := bi + 1
+		if d.blocks[bi].Kind == ReferenceDef {
+			insertAt = bi
+		} else {
+			d.splitGroupAfter(bi)
+		}
+		for i := range pieces {
+			if pieces[i].Kind != Raw {
+				pieces[i].dirty = true
+				pieces[i].source = "\n"
+			}
+			pieces[i].gap = "\n"
+		}
+		last := len(pieces) - 1
+		pieces[last].gap = d.blocks[bi].gap
+		if d.blocks[bi].Kind != ReferenceDef {
+			if !strings.HasSuffix(d.blocks[bi].source, "\n") && !strings.HasSuffix(d.blocks[bi].gap, "\n") {
+				d.blocks[bi].gap = "\n\n"
+			} else if d.blocks[bi].gap == "" {
+				d.blocks[bi].gap = "\n"
+			}
+		}
+		next := append([]editBlock(nil), d.blocks[:insertAt]...)
+		next = append(next, pieces...)
+		next = append(next, d.blocks[insertAt:]...)
+		d.blocks = next
+		d.reindex()
+		pos, _ := d.blockRange(insertAt + last)
+		caretLocal := d.blockTextLength(d.blocks[insertAt+last])
+		return d.noteAfter(Selection{pos + caretLocal, pos + caretLocal})
 	}
 	start, _ := d.blockRange(bi)
 	local := at - start
@@ -618,8 +932,11 @@ func (d *Document) Paste(at int, markdown string) Selection {
 	tail := sliceRuns(original.Runs, local, runCount(original.Runs))
 	d.remember(Selection{at, at})
 	pieces := cloneEdit(frag.blocks)
+	d.remapFragmentIDs(pieces)
+	firstPara := pieces[0].Kind == Paragraph
+	lastPara := pieces[len(pieces)-1].Kind == Paragraph
 	// 普通段落的首尾与插入位置相接；复杂块保留独立源码。
-	if pieces[0].Kind == Paragraph {
+	if firstPara {
 		pieces[0].Runs = mergeRuns(append(head, pieces[0].Runs...))
 		pieces[0].Kind = original.Kind
 		pieces[0].Level = original.Level
@@ -627,6 +944,10 @@ func (d *Document) Paste(at int, markdown string) Selection {
 		pieces[0].Start = original.Start
 		pieces[0].Checked = original.Checked
 		pieces[0].Callout = cloneBlock(original.Block).Callout
+		pieces[0].Containers = append([]Container(nil), original.Containers...)
+		pieces[0].group = original.group
+		pieces[0].Footnote = original.Footnote
+		pieces[0].indent = original.indent
 		pieces[0].dirty = true
 	} else if len(head) > 0 {
 		prefix := original
@@ -638,8 +959,14 @@ func (d *Document) Paste(at int, markdown string) Selection {
 	}
 	last := len(pieces) - 1
 	caretLocal := d.blockTextLength(pieces[last])
-	if pieces[last].Kind == Paragraph {
+	if lastPara {
 		pieces[last].Runs = mergeRuns(append(pieces[last].Runs, tail...))
+		if last > 0 && len(original.Containers) > 0 {
+			pieces[last].Containers = append([]Container(nil), original.Containers...)
+			pieces[last].group = original.group
+			pieces[last].Footnote = original.Footnote
+			pieces[last].indent = original.indent
+		}
 		pieces[last].dirty = true
 	} else if len(tail) > 0 {
 		suffix := original
@@ -649,11 +976,43 @@ func (d *Document) Paste(at int, markdown string) Selection {
 		suffix.dirty = true
 		pieces = append(pieces, suffix)
 	}
+	if len(pieces) == 1 && firstPara {
+		pieces[0].source = trailingLineBreak(original.source)
+	}
 	pieces[len(pieces)-1].gap = original.gap
+	origGroup := original.group
+	if origGroup != 0 {
+		d.dirtyGroup(bi)
+	}
 	next := append([]editBlock(nil), d.blocks[:bi]...)
 	next = append(next, pieces...)
 	next = append(next, d.blocks[bi+1:]...)
 	d.blocks = next
+	if origGroup != 0 {
+		broken := false
+		for k := bi; k < bi+len(pieces); k++ {
+			if d.blocks[k].group != origGroup {
+				broken = true
+				break
+			}
+		}
+		if broken {
+			newGroup := d.nextGroupID()
+			sawBreak := false
+			for k := bi; k < len(d.blocks); k++ {
+				if k < bi+len(pieces) && d.blocks[k].group != origGroup {
+					sawBreak = true
+					continue
+				}
+				if sawBreak && d.blocks[k].group == origGroup {
+					d.blocks[k].group = newGroup
+					d.blocks[k].dirty = true
+				} else if k >= bi+len(pieces) && d.blocks[k].group != origGroup {
+					break
+				}
+			}
+		}
+	}
 	d.reindex()
 	pos, _ := d.blockRange(bi + last)
 	return d.noteAfter(Selection{pos + caretLocal, pos + caretLocal})
@@ -709,15 +1068,18 @@ func (d *Document) atomicEdit(sel Selection, action func(int) Selection) Selecti
 	oldUndo := append([]snapshot(nil), d.undo...)
 	oldRedo := append([]snapshot(nil), d.redo...)
 	oldClean := d.clean
+	beforeRunes := len(d.text)
+	revBefore := d.Revision()
 	d.coalesce = coalesceNone
 	if sel.Start != sel.End {
 		d.Delete(sel.Start, sel.End)
 	}
 	result := action(sel.Start)
-	if len(d.undo) == len(oldUndo) {
+	if d.Revision() == revBefore {
 		return result
 	}
-	d.undo = append(oldUndo, snapshot{blocks: before, sel: sel})
+	d.undo = append(oldUndo, snapshot{blocks: before, sel: sel, runes: beforeRunes})
+	d.trimUndo()
 	d.redo = nil
 	d.coalesce = coalesceNone
 	d.after = result
@@ -740,6 +1102,7 @@ func (d *Document) InsertParagraphAfter(blockIndex int) Selection {
 	}
 	_, end := d.blockRange(blockIndex)
 	d.remember(Selection{end, end})
+	d.splitGroupAfter(blockIndex)
 	// 新段落需要独立空行，围栏与 Raw 的原始片段保持不变。
 	b := &d.blocks[blockIndex]
 	if !strings.HasSuffix(b.gap, "\n\n") {

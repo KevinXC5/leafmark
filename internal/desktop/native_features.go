@@ -207,7 +207,11 @@ func (s *sourceEditor) Replace(query, replacement string, all bool) int {
 		return 0
 	}
 	s.ed.SetSelection(0, len([]rune(s.Text())))
-	s.ed.HandleInput(nil, ui.InputEvent{Kind: ui.InputText, Text: next})
+	if next == "" {
+		s.ed.HandleInput(nil, ui.InputEvent{Kind: ui.InputCommand, Text: "delete"})
+	} else {
+		s.ed.HandleInput(nil, ui.InputEvent{Kind: ui.InputText, Text: next})
+	}
 	s.findHit = ""
 	return count
 }

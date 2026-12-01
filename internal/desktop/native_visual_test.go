@@ -429,3 +429,21 @@ func TestViewTreeFilterCacheAndEmptyQueryFastPath(t *testing.T) {
 		t.Fatal("文件树更新后过滤缓存未失效")
 	}
 }
+
+func TestNativeOutlineSkipsReferenceDefNewline(t *testing.T) {
+	markdown := "[ref]: https://example.com\n\n# 标题一\n\n正文\n\n## 标题二\n"
+	headings := nativeOutline(markdown)
+	if len(headings) != 2 {
+		t.Fatalf("应有两条标题，得到 %+v", headings)
+	}
+	doc := richtext.Parse(markdown)
+	for _, h := range headings {
+		b := doc.Blocks()[doc.BlockIndexAt(h.at)]
+		if b.Kind != richtext.Heading || b.Level != h.level {
+			t.Fatalf("含引用定义时标题跳转偏移错位：%+v", h)
+		}
+	}
+	if headings[0].at != 0 {
+		t.Fatalf("引用定义后首标题偏移应为 0，实际 %d", headings[0].at)
+	}
+}

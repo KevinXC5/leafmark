@@ -304,10 +304,11 @@ func (e *Editor) formatBlock(name string) bool {
 			level = max(1, cur.Level)
 		}
 	}
-	e.doc.SetBlock(e.selection(), kind, level)
 	if kind == richtext.List {
-		e.doc.SetOrdered(bi, name == "ordered")
+		e.doc.SetList(e.selection(), level, name == "ordered")
+		return true
 	}
+	e.doc.SetBlock(e.selection(), kind, level)
 	return true
 }
 

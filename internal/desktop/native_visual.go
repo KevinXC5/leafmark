@@ -298,9 +298,12 @@ func nativeOutline(markdown string) []nativeHeading {
 	doc := richtext.Parse(markdown)
 	blocks := doc.Blocks()
 	out := []nativeHeading{}
-	// 与模型 Text 的线性化规则一致：每块之间一个换行，表格单元格用 tab 分隔。
+	// 与模型 Text 的线性化规则一致：ReferenceDef 不占正文也不加换行，其余块之间一个换行。
 	at := 0
-	for _, b := range blocks {
+	for i, b := range blocks {
+		if b.Kind == richtext.ReferenceDef {
+			continue
+		}
 		if b.Kind == richtext.Heading {
 			var s strings.Builder
 			for _, r := range b.Runs {
@@ -308,7 +311,13 @@ func nativeOutline(markdown string) []nativeHeading {
 			}
 			out = append(out, nativeHeading{s.String(), b.Level, at})
 		}
-		at += nativeBlockRunes(b) + 1
+		at += nativeBlockRunes(b)
+		for j := i + 1; j < len(blocks); j++ {
+			if blocks[j].Kind != richtext.ReferenceDef {
+				at++
+				break
+			}
+		}
 	}
 	return out
 }

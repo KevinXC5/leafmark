@@ -1,6 +1,7 @@
 package richtext
 
 import (
+	"html"
 	"strconv"
 	"strings"
 	"unicode"
@@ -170,14 +171,22 @@ func writeBlockMD(b *strings.Builder, bl *editBlock) {
 func writeRunsMD(b *strings.Builder, runs []Run) { writeMarkedRuns(b, runs, 0) }
 
 func writeMarkedRuns(b *strings.Builder, runs []Run, depth int) {
-	marks := []Mark{MarkHighlight, MarkBold, MarkItalic, MarkStrike}
+	marks := []struct {
+		mark        Mark
+		open, close string
+	}{
+		{MarkHighlight, "==", "=="},
+		{MarkUnderline, "<u>", "</u>"},
+		{MarkBold, "**", "**"},
+		{MarkItalic, "*", "*"},
+		{MarkStrike, "~~", "~~"},
+	}
 	if depth < len(marks) {
-		mark := marks[depth]
-		delimiter := map[Mark]string{MarkBold: "**", MarkItalic: "*", MarkStrike: "~~", MarkHighlight: "=="}[mark]
+		spec := marks[depth]
 		for i := 0; i < len(runs); {
 			j := i + 1
-			marked := runs[i].Marks&mark != 0
-			for j < len(runs) && (runs[j].Marks&mark != 0) == marked {
+			marked := runs[i].Marks&spec.mark != 0
+			for j < len(runs) && (runs[j].Marks&spec.mark != 0) == marked {
 				j++
 			}
 			var inner strings.Builder
@@ -189,7 +198,7 @@ func writeMarkedRuns(b *strings.Builder, runs []Run, depth int) {
 				trailing := len(text) - len(strings.TrimRightFunc(text, unicode.IsSpace))
 				if body != "" {
 					b.WriteString(text[:leading])
-					b.WriteString(delimiter + body + delimiter)
+					b.WriteString(spec.open + body + spec.close)
 					b.WriteString(text[len(text)-trailing:])
 				} else {
 					b.WriteString(text)
@@ -220,7 +229,7 @@ func writeMarkedRuns(b *strings.Builder, runs []Run, depth int) {
 			}
 			continue
 		}
-		text := escapeText(r.Text)
+		var text string
 		if r.Marks&MarkMath != 0 {
 			// 公式内容是 TeX 原文，不做 Markdown 转义。
 			text = "$" + r.Text + "$"
@@ -230,7 +239,7 @@ func writeMarkedRuns(b *strings.Builder, runs []Run, depth int) {
 			if r.Marks&MarkSup != 0 {
 				delimiter = "^"
 			}
-			text = delimiter + strings.ReplaceAll(text, " ", "\\ ") + delimiter
+			text = delimiter + strings.ReplaceAll(escapeText(r.Text), " ", "\\ ") + delimiter
 		} else if r.Marks&MarkCode != 0 {
 			fence := strings.Repeat("`", maxBackticks(r.Text)+1)
 			content := r.Text
@@ -238,6 +247,13 @@ func writeMarkedRuns(b *strings.Builder, runs []Run, depth int) {
 				content = " " + content + " "
 			}
 			text = fence + content + fence
+		} else if r.Marks&MarkKbd != 0 {
+			text = html.EscapeString(r.Text)
+		} else {
+			text = escapeText(r.Text)
+		}
+		if r.Marks&MarkKbd != 0 {
+			text = "<kbd>" + text + "</kbd>"
 		}
 		if r.Link != nil {
 			if r.Link.Ref != "" {
@@ -310,7 +326,7 @@ func writeTableMD(b *strings.Builder, tb *TableData) {
 			if c < len(row) {
 				var cell strings.Builder
 				writeRunsMD(&cell, row[c].Runs)
-				b.WriteString(strings.ReplaceAll(cell.String(), "\n", " "))
+				b.WriteString(escapeTableCellPipes(strings.ReplaceAll(cell.String(), "\n", " ")))
 			}
 			b.WriteString(" |")
 		}
@@ -337,6 +353,29 @@ func writeTableMD(b *strings.Builder, tb *TableData) {
 			b.WriteByte('\n')
 		}
 	}
+}
+
+// escapeTableCellPipes 为行内代码、公式或链接里未转义的竖线补上反斜杠，避免被 GFM 表格拆列。
+func escapeTableCellPipes(s string) string {
+	if !strings.ContainsRune(s, '|') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 4)
+	slashes := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '|' && slashes%2 == 0 {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(c)
+		if c == '\\' {
+			slashes++
+		} else {
+			slashes = 0
+		}
+	}
+	return b.String()
 }
 
 func itoaSmall(n int) string { return strconv.Itoa(n) }

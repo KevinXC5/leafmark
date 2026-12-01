@@ -235,13 +235,13 @@ func (e *Editor) Replace(query, replacement string, all bool) int {
 		sel = richtext.Selection{Start: at, End: at + len(q)}
 	}
 	before := e.doc.Markdown()
-	out := e.doc.Replace(sel, replacement)
+	out := e.doc.ReplaceMatch(sel, replacement)
 	if before == e.doc.Markdown() {
 		// 选区落在原子结构上：不改文档，从这里继续找下一处可编辑匹配。
 		if at := e.nextEditable(query, sel.End, false); at >= 0 {
 			sel = richtext.Selection{Start: at, End: at + len(q)}
 			before = e.doc.Markdown()
-			out = e.doc.Replace(sel, replacement)
+			out = e.doc.ReplaceMatch(sel, replacement)
 		}
 		if before == e.doc.Markdown() {
 			return 0

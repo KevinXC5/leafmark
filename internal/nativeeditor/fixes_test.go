@@ -475,3 +475,37 @@ func TestLocalWindowWordAndClusterBounds(t *testing.T) {
 		t.Fatalf("ZWJ emoji 向左簇边界 = %d，期望 %d", got, emojiStart)
 	}
 }
+
+func TestFormatListSingleUndo(t *testing.T) {
+	for _, format := range []string{"bullet", "ordered"} {
+		ed := New("一段正文\n")
+		ed.SetSelection(0, 0)
+		ed.Format(format)
+		if ed.doc.Blocks()[0].Kind != richtext.List {
+			t.Fatalf("%s 未转为列表：%+v", format, ed.doc.Blocks())
+		}
+		ed.Undo()
+		if ed.doc.Blocks()[0].Kind != richtext.Paragraph || ed.Markdown() != "一段正文\n" {
+			t.Fatalf("%s 撤销一次应直接回到正文：%+v md=%q", format, ed.doc.Blocks(), ed.Markdown())
+		}
+	}
+}
+
+func TestSingleReplacePreservesMarkAndTableSpanChecksMath(t *testing.T) {
+	ed := New("hello **world** and | $x+1$ | ok |\n")
+	if n := ed.Replace("world", "earth", false); n != 1 {
+		t.Fatalf("期望替换 1 处，实际 %d", n)
+	}
+	if !strings.Contains(ed.Markdown(), "**earth**") {
+		t.Fatalf("单次替换丢失加粗样式：%q", ed.Markdown())
+	}
+
+	tbl := New("| $x+1$ | target |\n| --- | --- |\n| a | b |\n")
+	mathAt := offsetOf(t, tbl, "x+1")
+	if tbl.editableSpan(mathAt, mathAt+3) {
+		t.Fatal("表格单元格内的行内公式应不可替换")
+	}
+	if n := tbl.Replace("x+1", "y", false); n != 0 {
+		t.Fatalf("表格内公式不应被单次替换：n=%d md=%q", n, tbl.Markdown())
+	}
+}

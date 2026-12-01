@@ -147,6 +147,33 @@ func TestReplaceAllPartialRunKeepsSurroundingMarks(t *testing.T) {
 	}
 }
 
+func TestReplaceAllCountsOnlySuccessfulMatchesAndKeepsLastCaret(t *testing.T) {
+	d := Parse("foo foo\n\n| foo | foo |\n| --- | --- |\n")
+	n, sel := d.ReplaceAll("foo", "first\nsecond")
+	if n != 2 {
+		t.Fatalf("只应统计成功替换的段落匹配，得到 %d，文档 %q", n, d.Markdown())
+	}
+	if !strings.Contains(d.Markdown(), "| foo | foo |") {
+		t.Fatalf("无法在表格单元格插入多行，原匹配应保留：%q", d.Markdown())
+	}
+	// 最后一次成功替换后，折叠光标应在第二个段落替换文本末尾。
+	want := strings.LastIndex(d.Text(), "second") + len([]rune("second"))
+	if sel.Start != want || sel.End != want {
+		t.Fatalf("选区应停在最后一处成功替换终点：sel=%v want=%d", sel, want)
+	}
+}
+
+func TestReplaceMatchRejectsCrossCellTableRange(t *testing.T) {
+	d := Parse("| foo | bar |\n| --- | --- |\n")
+	before := d.Markdown()
+	start := strings.Index(d.Text(), "foo")
+	end := strings.Index(d.Text(), "bar") + len("bar")
+	d.ReplaceMatch(Selection{start, end}, "replacement")
+	if d.Markdown() != before {
+		t.Fatalf("跨单元格替换应保持原表格：%q", d.Markdown())
+	}
+}
+
 func TestHTMLQuoteAndEntity(t *testing.T) {
 	source := "<div><details title=\"a &gt; b\" open><summary>甲&amp;lt;</summary><p>段&amp;amp;</p></details></div>\n"
 	d := Parse(source)
@@ -208,5 +235,23 @@ func TestStructuredSyntaxRoundTrips(t *testing.T) {
 	details := Parse("<div><details open><summary>标题</summary><p>段1</p><p>段2</p></details></div>\n")
 	if len(details.Blocks()) != 2 || len(details.Blocks()[0].Containers) == 0 || !details.Blocks()[0].Containers[0].IsHTML() || details.Blocks()[0].Containers[0].Callout.Fold != "+" {
 		t.Fatalf("details 结构错误：%+v", details.Blocks())
+	}
+}
+
+func TestReplaceAllAtMaxUndoSteps(t *testing.T) {
+	d := Parse("abc abc\n")
+	for i := 0; i < 205; i++ {
+		d.Insert(0, "x")
+		d.Delete(0, 1)
+	}
+	n, _ := d.ReplaceAll("abc", "xyz")
+	if n != 2 {
+		t.Fatalf("撤销栈满 200 步后 ReplaceAll 应返回 2 处，实际 %d", n)
+	}
+	if d.Text() != "xyz xyz" {
+		t.Fatalf("替换后正文异常：%q", d.Text())
+	}
+	if _, ok := d.Undo(); !ok || d.Text() != "abc abc" {
+		t.Fatalf("一次撤销应恢复全部替换：%q", d.Text())
 	}
 }

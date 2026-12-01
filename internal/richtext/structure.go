@@ -30,6 +30,9 @@ func (d *Document) InsertBlockAfter(at int, markdown string) Selection {
 	if bi+1 < len(d.blocks) && cur.gap == "" {
 		last.gap = "\n"
 	}
+	if cur.group != 0 {
+		d.splitGroupAfter(bi)
+	}
 	first := bi + 1
 	keep := bi + 1
 	if replace {
@@ -57,7 +60,17 @@ func (d *Document) ShiftListLevel(sel Selection, delta int) bool {
 	if from >= 0 && from < len(d.blocks) && listContext(d.blocks[from]) >= 0 {
 		before := cloneEdit(d.blocks)
 		changed := false
+		seen := map[int]bool{}
 		for i := from; i <= to && i < len(d.blocks); i++ {
+			ci := listContext(d.blocks[i])
+			if ci < 0 {
+				continue
+			}
+			id := d.blocks[i].Containers[ci].ID
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
 			if d.shiftContainerItem(i, delta) {
 				changed = true
 			}

@@ -56,8 +56,11 @@ func (d *Document) EditableSpan(start, end int) bool {
 		switch b.Kind {
 		case Raw, Image, Horizontal:
 			return false
-		case Code, TableBlock:
+		case Code:
 			continue
+		case TableBlock:
+			// Row separators are ordinary editable text coordinates. Cell
+			// boundaries remain subject to the per-run atom checks below.
 		}
 		if sp.gap || sp.run < 0 {
 			continue
@@ -170,6 +173,11 @@ func (d *Document) BlockIndexAt(at int) int {
 		return 0
 	}
 	if at >= len(d.index) {
+		for i := len(d.blocks) - 1; i >= 0; i-- {
+			if d.blocks[i].Kind != ReferenceDef {
+				return i
+			}
+		}
 		return len(d.blocks) - 1
 	}
 	return d.index[at].block

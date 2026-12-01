@@ -71,33 +71,54 @@ func (d *Document) ReplaceAll(query, replacement string) (int, Selection) {
 	oldRedo := append([]snapshot(nil), d.redo...)
 	oldClean := d.clean
 	oldAfter := d.after
+	beforeRunes := len(d.text)
+	revBefore := d.Revision()
 	d.coalesce = coalesceNone
 	sel := oldAfter
 	shift := 0
+	count := 0
 	for _, h := range hits {
 		at := h.start + shift
-		// 删除会把命中处的样式一起删掉。整段替换继承命中起点的样式。
-		marks, link := d.styleAt(at)
-		out := d.atomicEdit(Selection{at, h.end + shift}, func(pos int) Selection {
-			d.pending = &pendingMark{at: pos, marks: marks, set: ^Mark(0), link: link, hasL: true}
-			return d.Insert(pos, replacement)
-		})
-		shift = out.End - h.end
-		sel = Selection{out.End, out.End}
+		oldEnd := h.end + shift
+		rev := d.Revision()
+		out := d.ReplaceMatch(Selection{at, oldEnd}, replacement)
+		if d.Revision() != rev {
+			shift += out.End - oldEnd
+			sel = Selection{out.End, out.End}
+			count++
+		} else {
+			// A table match cannot accept multiline text. Keep scanning subsequent
+			// matches without counting this one or moving the final caret to it.
+		}
 	}
-	if len(d.undo) == len(oldUndo) {
+	if d.Revision() == revBefore {
 		// 每一处都被拒绝，文档没动。
 		d.redo = oldRedo
 		d.clean = oldClean
 		d.after = oldAfter
 		return 0, oldAfter
 	}
-	d.undo = append(oldUndo, snapshot{blocks: before, sel: oldAfter})
+	d.undo = append(oldUndo, snapshot{blocks: before, sel: oldAfter, runes: beforeRunes})
+	d.trimUndo()
 	d.redo = nil
 	d.coalesce = coalesceNone
 	d.after = sel
 	d.clean = false
-	return len(hits), sel
+	return count, sel
+}
+
+// ReplaceMatch 原子替换单处匹配选区，保留命中起点的行内样式与链接，供单次和全部替换共用。
+func (d *Document) ReplaceMatch(sel Selection, replacement string) Selection {
+	at := d.clampAt(sel.Start)
+	if !d.replaceableSpan(sel.Start, sel.End) ||
+		(at < d.Len() && d.blocks[d.BlockIndexAt(at)].Kind == TableBlock && strings.ContainsAny(replacement, "\n\r\t")) {
+		return sel
+	}
+	marks, link := d.styleAt(at)
+	return d.atomicEdit(sel, func(pos int) Selection {
+		d.pending = &pendingMark{at: pos, marks: marks, set: ^Mark(0), link: link, hasL: true}
+		return d.Insert(pos, replacement)
+	})
 }
 
 // replaceableSpan 报告半开区间是否整段落在可替换文本里。

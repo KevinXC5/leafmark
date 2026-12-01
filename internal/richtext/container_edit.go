@@ -52,12 +52,61 @@ func (d *Document) dirtyGroup(i int) {
 	}
 }
 
+func (d *Document) nextGroupID() int {
+	n := 0
+	for i := range d.blocks {
+		n = max(n, d.blocks[i].group)
+	}
+	return n + 1
+}
+
+// remapFragmentIDs 为粘贴进来的独立片段重映射非零容器组号与容器 ID，避免与目标文档冲突。
+func (d *Document) remapFragmentIDs(pieces []editBlock) {
+	groupBase := d.nextGroupID() - 1
+	containerBase := d.nextContainerID() - 1
+	for i := range pieces {
+		if pieces[i].group > 0 {
+			pieces[i].group += groupBase
+		}
+		for k := range pieces[i].Containers {
+			if pieces[i].Containers[k].ID > 0 {
+				pieces[i].Containers[k].ID += containerBase
+			}
+		}
+	}
+}
+
+// splitGroupAfter 在第 i 块之后插入非同组块时，把被隔开的后半段容器组拆成新组并标脏，
+// 防止原组首块继续用旧 source 输出完整容器、后半段又被重复写回一次。
+func (d *Document) splitGroupAfter(i int) {
+	if i < 0 || i >= len(d.blocks) {
+		return
+	}
+	group := d.blocks[i].group
+	if group == 0 {
+		return
+	}
+	d.dirtyGroup(i)
+	if i+1 >= len(d.blocks) || d.blocks[i+1].group != group {
+		return
+	}
+	nextID := d.nextGroupID()
+	for j := i + 1; j < len(d.blocks) && d.blocks[j].group == group; j++ {
+		d.blocks[j].group = nextID
+		d.blocks[j].dirty = true
+	}
+}
+
 // leaveContainer 退出最内层，后续同项内容留在原容器内。
 func (d *Document) leaveContainer(i int) {
 	b := &d.blocks[i]
 	b.Containers = append([]Container(nil), b.Containers[:len(b.Containers)-1]...)
 	refreshContainerBlock(b)
 	d.dirtyGroup(i)
+}
+
+func sameContainer(a, b Container) bool {
+	return a.ID == b.ID && a.Kind == b.Kind
 }
 
 func (d *Document) shiftContainerItem(i, delta int) bool {
@@ -76,11 +125,18 @@ func (d *Document) shiftContainerItem(i, delta int) bool {
 			return false
 		}
 		prev := d.blocks[i-1]
-		pi := listContext(prev)
-		if pi < 0 {
+		if len(prev.Containers) <= ci {
 			return false
 		}
-		chain = append([]Container(nil), prev.Containers[:pi+1]...)
+		for k := 0; k < ci; k++ {
+			if !sameContainer(prev.Containers[k], d.blocks[i].Containers[k]) {
+				return false
+			}
+		}
+		if prev.Containers[ci].Kind != List && prev.Containers[ci].Kind != Task {
+			return false
+		}
+		chain = append([]Container(nil), prev.Containers[:ci+1]...)
 		if len(chain) > 6 {
 			return false
 		}

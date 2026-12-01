@@ -117,7 +117,7 @@ func parseBody(markdown string) *Document {
 		if html, isHTML := n.(*ast.HTMLBlock); isHTML {
 			if blocks, supported := convertHTML(html, src, &nextContainerID); supported && len(blocks) > 0 {
 				group := 0
-				if len(blocks) > 1 {
+				if len(blocks) > 1 || len(blocks[0].Containers) > 0 {
 					group = len(d.blocks) + 1
 				}
 				for j := range blocks {
@@ -225,6 +225,16 @@ func nodeSpan(n ast.Node, src []byte) (int, int) {
 			// 单元格区间不含末尾竖线；表格块必须覆盖最后一行，防止尾部被当成 gap。
 			for stop < len(src) && (stop == 0 || src[stop-1] != '\n') {
 				stop++
+			}
+			// 只有表头和分隔行时，AST 中没有 TableRow，childrenSpan 只到表头行尾；
+			// 须继续把紧随其后的分隔行也纳入表格源码区间。
+			if v.ChildCount() == 1 && stop < len(src) {
+				for stop < len(src) {
+					stop++
+					if src[stop-1] == '\n' {
+						break
+					}
+				}
 			}
 		}
 		return start, stop
@@ -441,7 +451,7 @@ func convertBlock(n ast.Node, src []byte, depth int) editBlock {
 			Code: codeText(v.Lines(), src),
 		}}
 	case *ast.CodeBlock:
-		return editBlock{Block: Block{Kind: Code, Code: codeText(v.Lines(), src)}}
+		return editBlock{Block: Block{Kind: Code, Code: codeText(v.Lines(), src)}, indented: true}
 	case *ast.Blockquote:
 		return convertQuote(v, src, depth)
 	case *ast.List:
@@ -756,6 +766,7 @@ func convertTable(table *extast.Table, src []byte) editBlock {
 		}
 		tb.Rows = append(tb.Rows, cells)
 	}
+	squareTable(tb)
 	return editBlock{Block: Block{Kind: TableBlock, Table: tb}}
 }
 

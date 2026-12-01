@@ -270,8 +270,8 @@ func (a *nativeApp) handleShortcuts(c *ui.Context) {
 	}
 	source := sourceMode(a.active())
 	for i, item := range shortcutActions {
-		// 源码模式的文字快捷键交给文本域自己处理。
-		if source && (item.id == "bold" || item.id == "italic" || item.id == "link") {
+		// 源码模式的文字快捷键交给文本域自己处理；查找栏打开时不抢占加粗/斜体/链接。
+		if (source || a.findOn) && (item.id == "bold" || item.id == "italic" || item.id == "link") {
 			continue
 		}
 		if p := parsed[i]; p.ok && c.Shortcut(p.mods, p.key) {
@@ -279,8 +279,8 @@ func (a *nativeApp) handleShortcuts(c *ui.Context) {
 			return
 		}
 	}
-	if source {
-		return // 撤销与重做同样留给文本域
+	if source || a.findOn {
+		return // 撤销与重做同样留给当前输入框
 	}
 	switch {
 	case c.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ):

@@ -118,4 +118,25 @@ func TestSourceReplaceAndRuneOffsets(t *testing.T) {
 	if s.Markdown() != initial {
 		t.Fatalf("全文替换应一步撤销回原文：%q", s.Markdown())
 	}
+
+	emptySrc := newSourceEditor("abcabc", 14)
+	if n := emptySrc.Replace("abc", "", true); n != 2 {
+		t.Fatalf("源码模式全部替换为空次数不符：%d", n)
+	}
+	if emptySrc.Text() != "" || emptySrc.Markdown() != "" {
+		t.Fatalf("源码模式全部替换为空后正文未清空：%q", emptySrc.Text())
+	}
+
+	// 验证 CRLF 换行文档的源码模式围栏与公式块高亮不被 \r 破坏。
+	crlf := "```go\r\nx := 1\r\n```\r\n\r\n# 标题\r\n"
+	spans := sourceHighlight(crlf)
+	hasHeading := false
+	for _, sp := range spans {
+		if sp.kind == sourceHeading {
+			hasHeading = true
+		}
+	}
+	if !hasHeading {
+		t.Fatalf("CRLF 代码围栏关闭失败导致后续标题未被高亮：%+v", spans)
+	}
 }

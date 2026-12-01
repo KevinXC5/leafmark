@@ -47,19 +47,23 @@ func sourceHighlight(text string) []sourceSpan {
 			i++
 		}
 		end := i
-		if mark, width, ok := sourceFence(runes[line:end]); ok {
+		contentEnd := end
+		if contentEnd > line && runes[contentEnd-1] == '\r' {
+			contentEnd--
+		}
+		if mark, width, ok := sourceFence(runes[line:contentEnd]); ok {
 			closeAt := sourceFenceClose(runes, i, mark, width)
 			add(line, closeAt, sourceCode)
 			i = closeAt
 			continue
 		}
-		if block, ok := sourceMathFence(runes[line:end]); ok {
+		if block, ok := sourceMathFence(runes[line:contentEnd]); ok {
 			closeAt := sourceMathClose(runes, i, block)
 			add(line, closeAt, sourceMath)
 			i = closeAt
 			continue
 		}
-		highlightLine(runes[line:end], line, add)
+		highlightLine(runes[line:contentEnd], line, add)
 	}
 	return spans
 }
@@ -96,7 +100,11 @@ func sourceFenceClose(runes []rune, after int, mark rune, width int) int {
 		for i < len(runes) && runes[i] != '\n' {
 			i++
 		}
-		if fenceLine(runes[line:i], mark, width) {
+		contentEnd := i
+		if contentEnd > line && runes[contentEnd-1] == '\r' {
+			contentEnd--
+		}
+		if fenceLine(runes[line:contentEnd], mark, width) {
 			if i < len(runes) {
 				i++
 			}
@@ -156,7 +164,11 @@ func sourceMathClose(runes []rune, after, width int) int {
 		for i < len(runes) && runes[i] != '\n' {
 			i++
 		}
-		if w, ok := sourceMathFence(runes[line:i]); ok && w >= width {
+		contentEnd := i
+		if contentEnd > line && runes[contentEnd-1] == '\r' {
+			contentEnd--
+		}
+		if w, ok := sourceMathFence(runes[line:contentEnd]); ok && w >= width {
 			if i < len(runes) {
 				i++
 			}
