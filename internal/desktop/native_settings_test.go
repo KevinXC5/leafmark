@@ -174,6 +174,9 @@ func TestCloseShortcutOnlyClosesSelectedTab(t *testing.T) {
 	if item := menu.ItemByID("close-tab"); item == nil || item.Click == nil || item.Accelerator != "" {
 		t.Fatal("菜单关闭应调用标签命令，快捷键由可自定义绑定统一处理")
 	}
+	if item := menu.ItemByID("close-other-tabs"); item == nil || item.Click == nil || item.Accelerator != "" {
+		t.Fatal("菜单关闭其他标签应调用标签命令，且不绑定系统快捷键")
+	}
 }
 
 func TestCustomShortcutDrivesCommands(t *testing.T) {

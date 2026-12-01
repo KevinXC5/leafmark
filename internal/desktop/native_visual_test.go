@@ -4,6 +4,8 @@ package desktop
 
 import (
 	"math"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -427,5 +429,92 @@ func TestViewTreeFilterCacheAndEmptyQueryFastPath(t *testing.T) {
 	view.Frame()
 	if !view.HasText("Spring-New.md") || view.HasText("Spring.md") {
 		t.Fatal("文件树更新后过滤缓存未失效")
+	}
+}
+
+func TestTabMenusAndCloseOtherOrRightTabs(t *testing.T) {
+	app, _ := newTestApp(t)
+	useStubEditors(t)
+
+	dir := t.TempDir()
+	loadSaved := func(name, body string) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		doc, err := app.files.store.Load(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		app.adopt(doc, doc.Content)
+		return doc.ID
+	}
+
+	idA := loadSaved("A.md", "A")
+	idB := loadSaved("B.md", "B")
+	idC := loadSaved("C.md", "C")
+	idD := loadSaved("D.md", "D")
+
+	// 关闭左侧非当前标签时，当前选中的标签索引应同步前移，仍指向同一个文档。
+	app.selectTab(2) // C
+	app.closeTab(idA)
+	if len(app.tabs) != 3 || app.active() == nil || app.active().id != idC {
+		t.Fatalf("关闭左侧标签后应保持选中 C，实际：%v active=%v", len(app.tabs), app.active())
+	}
+
+	// 关闭右侧标签：保留 B、C，关闭 D。
+	app.closeRightTabs(1) // index 1 is C
+	if len(app.tabs) != 2 || app.tabByID(idB) == nil || app.tabByID(idC) == nil || app.tabByID(idD) != nil {
+		t.Fatalf("关闭右侧标签结果异常：%d", len(app.tabs))
+	}
+
+	// 通过更多操作菜单关闭其他标签，仅保留当前标签 C。
+	view := ui.NewTester(app.View, 1100, 760)
+	view.Frame()
+	if err := view.Click("更多操作"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ChooseMenuItem("关闭其他标签"); err != nil {
+		t.Fatal(err)
+	}
+	view.Frame()
+	if len(app.tabs) != 1 || app.active().id != idC || app.tabByID(idB) != nil {
+		t.Fatalf("关闭其他标签后应只保留 C，实际：%d", len(app.tabs))
+	}
+
+	// 只剩一个标签时，更多操作菜单中的“关闭其他标签”应禁用。
+	if err := view.Click("更多操作"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ChooseMenuItem("关闭其他标签"); err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("仅剩一个标签时“关闭其他标签”应禁用：%v", err)
+	}
+	view.CloseMenu()
+
+	// 未保存草稿的标签右键菜单中，路径相关操作应禁用；已保存文档可用。
+	untitled := app.files.New()
+	app.adopt(untitled, "")
+	view.Frame()
+	if err := view.RightClick(untitled.Name); err != nil {
+		t.Fatal(err)
+	}
+	for _, disabledLabel := range []string{"从磁盘重新加载", "复制文件路径", "在文件夹中显示", "关闭右侧标签"} {
+		if err := view.ChooseMenuItem(disabledLabel); err == nil || !strings.Contains(err.Error(), "disabled") {
+			t.Fatalf("未保存末尾标签的 %q 应禁用：%v", disabledLabel, err)
+		}
+	}
+	view.CloseMenu()
+
+	// 对第一个已保存标签 C 右键“关闭其他标签”，应关闭未保存的空白草稿并保留 C。
+	if err := view.RightClick("C.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ChooseMenuItem("关闭其他标签"); err != nil {
+		t.Fatal(err)
+	}
+	view.Frame()
+	if len(app.tabs) != 1 || app.active().id != idC {
+		t.Fatalf("右键关闭其他标签后应仅保留 C.md，实际：%d", len(app.tabs))
 	}
 }

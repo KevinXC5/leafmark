@@ -47,6 +47,12 @@ func nativeApplicationMenu(app *nativeApp) *mygo.Menu {
 					win.Invalidate()
 				}
 			}},
+			{ID: "close-other-tabs", Label: "关闭其他标签", Click: func(_ *mygo.MenuItem, win *mygo.Window) {
+				if win != nil && win == app.window() && !app.settingsOn {
+					app.command("close-other-tabs")
+					win.Invalidate()
+				}
+			}},
 		}},
 		{Role: mygo.RoleEditMenu},
 		{Role: mygo.RoleViewMenu},

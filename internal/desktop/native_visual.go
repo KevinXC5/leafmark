@@ -6,6 +6,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
@@ -107,6 +108,9 @@ func (a *nativeApp) actionMenu(m *ui.Menu) {
 	choose([]struct{ id, label string }{{"new", "新建文档"}, {"open", "打开文件…"}, {"folder", "打开文件夹…"}})
 	m.Separator()
 	choose([]struct{ id, label string }{{"save", "保存文档"}, {"save-as", "另存为…"}, {"reload", "从磁盘重新加载"}, {"close-tab", "关闭标签"}})
+	if m.Item("关闭其他标签").Disabled(len(a.tabs) <= 1).Chosen() {
+		a.command("close-other-tabs")
+	}
 	m.Submenu("导出", func(m *ui.Menu) {
 		for _, item := range []struct{ id, label string }{{"export-html", "导出 HTML…"}, {"export-pdf", "导出 PDF…"}, {"export-markdown", "导出 Markdown 副本…"}} {
 			if m.Item(item.label).Chosen() {
@@ -191,7 +195,7 @@ func (a *nativeApp) viewTabs(c *ui.Context) {
 							ui.Text(c, "●").FontSize(scaled(c, 7)).TextColor(c.Theme().Accent)
 						}
 					})
-					if b.Clicked() {
+					if b.ContextMenu(a.tabMenu(index, tab.id)).Clicked() {
 						a.selectTab(index)
 					}
 					if nativeCloseButton(c, "关闭 "+name).Clicked() {
@@ -202,6 +206,43 @@ func (a *nativeApp) viewTabs(c *ui.Context) {
 			})
 		}
 	})
+}
+
+func (a *nativeApp) tabMenu(index int, id string) func(m *ui.Menu) {
+	return func(m *ui.Menu) {
+		doc, hasDoc := a.document(id)
+		hasPath := hasDoc && doc.Path != ""
+		if m.Item("保存文档").Chosen() {
+			a.selectTab(index)
+			a.command("save")
+		}
+		if m.Item("另存为…").Chosen() {
+			a.selectTab(index)
+			a.command("save-as")
+		}
+		if m.Item("从磁盘重新加载").Disabled(!hasPath).Chosen() {
+			a.selectTab(index)
+			a.command("reload")
+		}
+		m.Separator()
+		if m.Item("复制文件路径").Disabled(!hasPath).Chosen() {
+			mygo.Clipboard.WriteText(doc.Path)
+			a.notice = "已复制文件路径"
+		}
+		if m.Item("在文件夹中显示").Disabled(!hasPath).Chosen() {
+			mygo.Shell.ShowItemInFolder(doc.Path)
+		}
+		m.Separator()
+		if m.Item("关闭标签").Chosen() {
+			a.closeTab(id)
+		}
+		if m.Item("关闭其他标签").Disabled(len(a.tabs) <= 1).Chosen() {
+			a.closeOtherTabs(id)
+		}
+		if m.Item("关闭右侧标签").Disabled(index >= len(a.tabs)-1).Chosen() {
+			a.closeRightTabs(index)
+		}
+	}
 }
 func (a *nativeApp) viewSidebar(c *ui.Context) {
 	// 顶部不留内边距：品牌行自己占满标题栏高度，和红绿灯、标签栏共用一条中线。

@@ -208,22 +208,22 @@ type nativeApp struct {
 	exporting    bool
 
 	// 设置页的临时状态。
-	updateNote        string
-	updateOpen        bool
-	updateDownloading bool // 正在下载或安装，弹窗显示进度条
+	updateNote          string
+	updateOpen          bool
+	updateDownloading   bool // 正在下载或安装，弹窗显示进度条
 	updateCancel        context.CancelFunc
 	updateProgressReset func()
 	updateDownloaded    int64
-	updateTotal       int64
-	updateError       string
-	updateNotesScroll ui.ScrollState
-	confirmClear      string
-	settingsStatus    string
-	shortcutOpen      bool
-	shortcutAction    string
-	shortcutCandidate string
-	shortcutStatus    string
-	shortcutRecording bool
+	updateTotal         int64
+	updateError         string
+	updateNotesScroll   ui.ScrollState
+	confirmClear        string
+	settingsStatus      string
+	shortcutOpen        bool
+	shortcutAction      string
+	shortcutCandidate   string
+	shortcutStatus      string
+	shortcutRecording   bool
 
 	// 公式、图表等原文块的源码编辑框。
 	rawOpen bool
@@ -503,6 +503,9 @@ func (a *nativeApp) dropTab(id string) {
 			continue
 		}
 		a.tabs = append(a.tabs[:i], a.tabs[i+1:]...)
+		if i < a.current {
+			a.current--
+		}
 		if a.current >= len(a.tabs) {
 			a.current = len(a.tabs) - 1
 		}
@@ -609,6 +612,10 @@ func (a *nativeApp) command(name string) {
 		a.saveActive(true)
 	case "close-tab":
 		a.closeActive()
+	case "close-other-tabs":
+		if tab := a.active(); tab != nil {
+			a.closeOtherTabs(tab.id)
+		}
 	case "find":
 		a.findOn = !a.findOn
 	case "settings":

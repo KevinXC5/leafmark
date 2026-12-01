@@ -321,17 +321,73 @@ func (a *nativeApp) viewPrompt(c *ui.Context) {
 
 func (a *nativeApp) closeActive() {
 	tab := a.active()
-	if tab == nil || a.closePrompt || a.saving[tab.id] {
+	if tab == nil {
+		return
+	}
+	a.closeTab(tab.id)
+}
+
+func (a *nativeApp) closeTab(id string) {
+	if id == "" || a.closePrompt || a.saving[id] {
+		return
+	}
+	tab := a.tabByID(id)
+	if tab == nil {
 		return
 	}
 	a.syncEditor(tab)
-	doc, ok := a.document(tab.id)
+	doc, ok := a.document(id)
 	// 同步后再看存储里的未保存状态，不再次调用 Changed。
 	if ok && doc.Dirty {
 		a.confirmClose([]documents.Document{doc}, func() { a.finishClose([]string{doc.ID}) })
 		return
 	}
-	a.finishClose([]string{tab.id})
+	a.finishClose([]string{id})
+}
+
+func (a *nativeApp) closeOtherTabs(keepID string) {
+	var ids []string
+	for _, tab := range a.tabs {
+		if tab.id != keepID {
+			ids = append(ids, tab.id)
+		}
+	}
+	a.closeTabs(ids)
+}
+
+func (a *nativeApp) closeRightTabs(index int) {
+	if index < 0 || index >= len(a.tabs)-1 {
+		return
+	}
+	var ids []string
+	for i := index + 1; i < len(a.tabs); i++ {
+		ids = append(ids, a.tabs[i].id)
+	}
+	a.closeTabs(ids)
+}
+
+func (a *nativeApp) closeTabs(ids []string) {
+	if len(ids) == 0 || a.closePrompt {
+		return
+	}
+	for _, id := range ids {
+		if a.saving[id] {
+			a.notice = "正在保存，请稍后关闭"
+			return
+		}
+	}
+	a.syncAll()
+	var dirty []documents.Document
+	for _, id := range ids {
+		if doc, ok := a.document(id); ok && doc.Dirty {
+			dirty = append(dirty, doc)
+		}
+	}
+	if len(dirty) > 0 {
+		a.confirmClose(dirty, func() { a.finishClose(ids) })
+		return
+	}
+	a.finishClose(ids)
 }
 
 func (a *nativeApp) finishClose(ids []string) {
