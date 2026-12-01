@@ -1,0 +1,13 @@
+kind="stateDiagram-v2" direction=0 size=278.00x548.00
+node __start0 x=190.38 y=17.00 w=40.00 h=18.00
+node 空闲 x=190.38 y=137.00 w=138.00 h=38.00
+node __start2 x=190.38 y=257.00 w=40.00 h=18.00
+node 处理 x=91.00 y=377.00 w=138.00 h=38.00
+node 完成 x=91.00 y=507.00 w=138.00 h=38.00
+node __end6 x=250.00 y=377.00 w=40.00 h=18.00
+frame 工作 x=8.00 y=208.00 w=216.38 h=332.00
+route __start0->空闲 loop=false horiz=false label="" pts= 190.38,26.00 190.38,118.00
+route __start2->处理 loop=false horiz=false label="" pts= 184.38,266.00 91.00,358.00
+route 处理->完成 loop=false horiz=false label="" pts= 91.00,396.00 91.00,488.00
+route 空闲->__start2 loop=false horiz=false label="开始" pts= 190.38,156.00 190.38,248.00
+route __start2->__end6 loop=false horiz=false label="" pts= 196.38,266.00 250.00,368.00

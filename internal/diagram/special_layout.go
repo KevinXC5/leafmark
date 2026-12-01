@@ -3,6 +3,7 @@ package diagram
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -15,7 +16,7 @@ type mark struct {
 	text       string
 	anchor     int8 // -1 左对齐，0 居中
 	dashed     bool
-	open       bool // 时序图的开口箭头
+	head       Arrow // 时序图消息的端点样式
 	value      float64
 }
 
@@ -29,21 +30,74 @@ func titleMark(g *Graph, m metrics, geo *geometry) float32 {
 func arrangeSequence(g *Graph, m metrics) geometry {
 	k := m.k
 	geo := geometry{}
-	gap := 160 * k
-	for _, ev := range g.sequence {
-		gap = max(gap, m.width(ev.text)+36*k)
-	}
 	widths := make([]float32, len(g.Nodes))
-	xs := map[string]float32{}
-	x := 24 * k
+	idx := make(map[string]int, len(g.Nodes))
 	for i, n := range g.Nodes {
 		p := sizeNode(n, m)
 		widths[i] = max(100*k, p.w)
+		idx[n.ID] = i
+	}
+	gaps := make([]float32, max(0, len(g.Nodes)-1))
+	for i := range gaps {
+		gaps[i] = 160 * k
+	}
+	selfGap := 160 * k
+	scanAuto, scanNum := false, 0
+	for _, ev := range g.sequence {
+		switch ev.kind {
+		case "autonumber":
+			scanAuto = true
+		case "message":
+			scanNum++
+			text := ev.text
+			if scanAuto {
+				text = fmt.Sprintf("%d. %s", scanNum, text)
+			}
+			tw := float32(0)
+			for _, line := range strings.Split(text, "\n") {
+				tw = max(tw, m.width(line))
+			}
+			need := tw + 36*k
+			ia, okA := idx[ev.from]
+			ib, okB := idx[ev.to]
+			if !okA || !okB {
+				continue
+			}
+			if ia == ib {
+				selfGap = max(selfGap, need)
+				if ia < len(gaps) {
+					gaps[ia] = max(gaps[ia], need)
+				}
+				continue
+			}
+			lo, hi := min(ia, ib), max(ia, ib)
+			span := widths[lo]/2 + widths[hi]/2
+			for j := lo + 1; j < hi; j++ {
+				span += widths[j]
+			}
+			for j := lo; j < hi; j++ {
+				span += gaps[j]
+			}
+			if need > span {
+				extra := (need - span) / float32(hi-lo)
+				for j := lo; j < hi; j++ {
+					gaps[j] += extra
+				}
+			}
+		}
+	}
+	xs := map[string]float32{}
+	x := 24 * k
+	for i, n := range g.Nodes {
 		x += widths[i] / 2
 		xs[n.ID] = x
-		x += widths[i]/2 + gap
+		if i < len(gaps) {
+			x += widths[i]/2 + gaps[i]
+		} else {
+			x += widths[i] / 2
+		}
 	}
-	geo.width = max(200*k, x-gap+24*k)
+	geo.width = max(200*k, x+24*k)
 	top := titleMark(g, m, &geo)
 	y := top + 30*k
 	for i, n := range g.Nodes {
@@ -81,18 +135,22 @@ func arrangeSequence(g *Graph, m metrics) geometry {
 			pts := [][2]float32{{a, y + 24*k}, {b, y + 24*k}}
 			tx := (a + b) / 2
 			if a == b {
-				pts = [][2]float32{{a, y + 20*k}, {a + gap*.45, y + 20*k}, {a + gap*.45, y + 44*k}, {a, y + 44*k}}
-				tx = a + gap*.25
+				reach := selfGap * .45
+				pts = [][2]float32{{a, y + 20*k}, {a + reach, y + 20*k}, {a + reach, y + 44*k}, {a, y + 44*k}}
+				tx = a + selfGap*.25
+				if right := a + reach + 16*k; right > geo.width {
+					geo.width = right
+				}
 				h += 24 * k
 			}
-			geo.marks = append(geo.marks, mark{kind: "arrow", points: pts, dashed: ev.dashed, open: ev.open}, mark{kind: "text", x: tx, y: y + 8*k, text: text})
+			geo.marks = append(geo.marks, mark{kind: "arrow", points: pts, dashed: ev.dashed, head: ev.head}, mark{kind: "text", x: tx, y: y + 8*k, text: text})
 			y += h
 		case "frame":
 			geo.marks = append(geo.marks, mark{kind: "frame", x: 12 * k, y: y, w: geo.width - 24*k, text: ev.text})
 			stack = append(stack, len(geo.marks)-1)
 			y += 40 * k
 		case "divider":
-			geo.marks = append(geo.marks, mark{kind: "line", points: [][2]float32{{12 * k, y}, {geo.width - 12*k, y}}, dashed: true}, mark{kind: "text", x: geo.width / 2, y: y + 16*k, text: ev.text})
+			geo.marks = append(geo.marks, mark{kind: "dividerLine", points: [][2]float32{{12 * k, y}, {geo.width - 12*k, y}}, dashed: true}, mark{kind: "dividerText", x: geo.width / 2, y: y + 16*k, text: ev.text})
 			y += 40 * k
 		case "end":
 			i := stack[len(stack)-1]
@@ -120,6 +178,21 @@ func arrangeSequence(g *Graph, m metrics) geometry {
 				h := float32(len(lines))*m.lineH + 20*k
 				geo.marks = append(geo.marks, mark{kind: "note", x: left, y: y, w: w, h: h, text: ev.text})
 				y += h + 16*k
+			}
+		}
+	}
+	// 右侧备注可能撑宽画布，统一刷新标题居中及分片框、分隔线宽度。
+	for i := range geo.marks {
+		switch geo.marks[i].kind {
+		case "frame":
+			geo.marks[i].w = geo.width - 24*k
+		case "dividerLine":
+			geo.marks[i].points[1][0] = geo.width - 12*k
+		case "dividerText":
+			geo.marks[i].x = geo.width / 2
+		case "text":
+			if i == 0 && g.Title != "" && geo.marks[i].text == g.Title {
+				geo.marks[i].x = geo.width / 2
 			}
 		}
 	}
@@ -206,7 +279,12 @@ func arrangePie(g *Graph, m metrics) geometry {
 	labels := make([]string, len(g.slices))
 	textW := float32(0)
 	for i, s := range g.slices {
-		labels[i] = fmt.Sprintf("%s：%.2g（%.1f%%）", s.text, s.value, 100*s.value/sum)
+		if g.showData {
+			val := strconv.FormatFloat(s.value, 'f', -1, 64)
+			labels[i] = fmt.Sprintf("%s：%s（%.1f%%）", s.text, val, 100*s.value/sum)
+		} else {
+			labels[i] = fmt.Sprintf("%s（%.1f%%）", s.text, 100*s.value/sum)
+		}
 		textW = max(textW, m.width(labels[i]))
 	}
 	angle := -math.Pi / 2
@@ -251,9 +329,9 @@ func emitMarks(geo *geometry, m metrics) {
 	}
 	for _, mk := range geo.marks {
 		switch mk.kind {
-		case "text":
+		case "text", "dividerText":
 			add(op{kind: opText, x: mk.x, y: mk.y, text: mk.text, anchor: mk.anchor, fill: inkOf(inkText)})
-		case "line":
+		case "line", "dividerLine":
 			line(mk.points, inkEdge, mk.dashed)
 		case "activation":
 			add(op{kind: opRect, x: mk.x, y: mk.y, w: mk.w, h: mk.h, fill: inkOf(inkNodeFill), stroke: inkOf(inkNodeLine)})
@@ -265,20 +343,26 @@ func emitMarks(geo *geometry, m metrics) {
 			a, b := mk.points[len(mk.points)-2], mk.points[len(mk.points)-1]
 			dx, dy := b[0]-a[0], b[1]-a[1]
 			length := float32(math.Hypot(float64(dx), float64(dy)))
-			if length < 1 {
+			if length < 1 || mk.head == ArrowNone {
 				continue
 			}
 			ux, uy := dx/length, dy/length
 			tip := b
-			if mk.open {
+			switch mk.head {
+			case ArrowOpen:
 				left := [2]float32{tip[0] - ux*10*k - uy*4.5*k, tip[1] - uy*10*k + ux*4.5*k}
 				right := [2]float32{tip[0] - ux*10*k + uy*4.5*k, tip[1] - uy*10*k - ux*4.5*k}
 				add(op{kind: opPath, path: polyline([][2]float32{left, tip, right}), stroke: inkOf(inkEdge)})
-			} else {
+			case ArrowNormal:
 				root := [2]float32{tip[0] - ux*10*k, tip[1] - uy*10*k}
 				left := [2]float32{root[0] - uy*4.5*k, root[1] + ux*4.5*k}
 				right := [2]float32{root[0] + uy*4.5*k, root[1] - ux*4.5*k}
 				add(op{kind: opPath, path: polygon(tip[0], tip[1], left[0], left[1], right[0], right[1]), fill: inkOf(inkEdge)})
+			case ArrowCross:
+				cx, cy := tip[0]-ux*4.5*k, tip[1]-uy*4.5*k
+				r := 3.5 * k
+				add(op{kind: opPath, path: polyline([][2]float32{{cx - r, cy - r}, {cx + r, cy + r}}), stroke: inkOf(inkEdge)})
+				add(op{kind: opPath, path: polyline([][2]float32{{cx - r, cy + r}, {cx + r, cy - r}}), stroke: inkOf(inkEdge)})
 			}
 		case "frame":
 			h := mk.h

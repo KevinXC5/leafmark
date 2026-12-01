@@ -30,6 +30,9 @@ func verifyNativeExtensions(win *mygo.Window, app *nativeApp) (map[string]any, e
 	if err := verifyFindReplace(app, out); err != nil {
 		return out, err
 	}
+	if err := verifyDiagramPreview(win, app, out); err != nil {
+		return out, err
+	}
 	if err := verifyExportGraphics(app, out); err != nil {
 		return out, err
 	}
@@ -502,6 +505,88 @@ func verifyExportGraphics(app *nativeApp, out map[string]any) error {
 		return err
 	}
 	out["exportGraphicsDark"] = true
+	return nil
+}
+
+// verifyDiagramPreview 核对真实窗口的正文焦点在打开预览时移开，关闭时恢复。
+func verifyDiagramPreview(win *mygo.Window, app *nativeApp, out map[string]any) error {
+	var id string
+	var ed *nativeeditor.Editor
+	var focusMeasured, textFocused bool
+	mygo.RunOnMain(func() {
+		mygo.App.Focus()
+		win.Focus()
+		doc := app.files.store.New("图表预览验证.md", exportProbeMarkdown)
+		app.adopt(doc, doc.Content)
+		id = doc.ID
+		ed, _ = app.active().editor.(*nativeeditor.Editor)
+		if ed != nil {
+			ed.Focus()
+		}
+		app.verifyStep = func(c *ui.Context) {
+			focusMeasured = true
+			textFocused = c.FocusTakesText()
+		}
+	})
+	defer mygo.RunOnMain(func() {
+		app.verifyStep = nil
+		if app.diagramPreviewOpen {
+			app.closeDiagramPreview()
+		}
+		app.finishClose([]string{id})
+	})
+	if ed == nil {
+		return fmt.Errorf("图表预览验证没有使用原生编辑器")
+	}
+	capture := func(wantTextFocus bool) ([]byte, error) {
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+			refreshVerificationWindow(win)
+			_, err := win.CapturePage()
+			if err != nil {
+				return nil, err
+			}
+			ready := false
+			mygo.RunOnMain(func() { ready = focusMeasured && textFocused == wantTextFocus })
+			if ready {
+				// 焦点测量来自刚构建的帧；可见窗口下 CapturePage 渲染的是上一张已提交帧，
+				// 再刷新并等一帧提交，让截图与测量同帧，预览灯箱才落在保存的画面里。
+				refreshVerificationWindow(win)
+				time.Sleep(120 * time.Millisecond)
+				return win.CapturePage()
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		return nil, fmt.Errorf("图表预览正文焦点与预期不符，应聚焦正文：%t", wantTextFocus)
+	}
+	if _, err := capture(true); err != nil {
+		return fmt.Errorf("打开图表预览前：%w", err)
+	}
+	mygo.RunOnMain(func() {
+		focusMeasured = false
+		app.openDiagramPreview(ed, 3, "graph LR\n甲-->乙")
+	})
+	shot, err := capture(false)
+	if err != nil {
+		return fmt.Errorf("图表预览打开时：%w", err)
+	}
+	var rendered bool
+	mygo.RunOnMain(func() {
+		lay := app.diagramPreviewLayout
+		rendered = app.diagramPreviewOpen && lay != nil && lay.Width > 0 && lay.Height > 0
+		focusMeasured = false
+		app.closeDiagramPreview()
+	})
+	if !rendered {
+		return fmt.Errorf("图表预览没有原生布局")
+	}
+	if _, err := capture(true); err != nil {
+		return fmt.Errorf("关闭图表预览后：%w", err)
+	}
+	if err := os.WriteFile("verification/native-diagram-preview.png", shot, 0644); err != nil {
+		return err
+	}
+	out["diagramPreviewFocus"] = true
+	out["diagramPreviewScreenshot"] = "verification/native-diagram-preview.png"
 	return nil
 }
 

@@ -14,6 +14,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"leafmark/internal/diagram"
 	"leafmark/internal/documents"
 	"leafmark/internal/nativeeditor"
 	"leafmark/internal/workspace"
@@ -229,6 +230,23 @@ type nativeApp struct {
 	rawOpen bool
 	rawText string
 	rawOK   func(string)
+
+	// Mermaid 图表全局预览（灯箱）状态。
+	diagramPreviewOpen   bool
+	diagramPreviewSrc    string
+	diagramPreviewTitle  string
+	diagramPreviewBlock  int
+	diagramPreviewEditor rawEditor
+	diagramPreviewScale  float32
+	diagramPreviewScroll ui.ScrollState
+	diagramPreviewDrag   bool
+	diagramPreviewDragX  float32
+	diagramPreviewDragY  float32
+	diagramPreviewStartX float32
+	diagramPreviewStartY float32
+	diagramPreviewGraph  *diagram.Graph
+	diagramPreviewLayout *diagram.Layout
+	diagramPreviewCache  diagramPreviewKey
 }
 
 func newNativeApp(files *Files, workspace *Workspace, assets *Assets, updates *Updates) *nativeApp {
@@ -379,6 +397,10 @@ func (a *nativeApp) connectEditor(editor documentEditor) {
 	}
 	if raw, ok := editor.(rawEditor); ok {
 		raw.SetEditRaw(func(index int, source string) { a.editRaw(raw, index, source) })
+	}
+	if preview, ok := editor.(diagramPreviewer); ok {
+		raw, _ := editor.(rawEditor)
+		preview.SetPreviewDiagram(func(index int, source string) { a.openDiagramPreview(raw, index, source) })
 	}
 	if live, ok := editor.(interface{ SetInvalidate(func()) }); ok {
 		live.SetInvalidate(func() {

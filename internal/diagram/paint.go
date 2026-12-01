@@ -63,27 +63,36 @@ func textWidth(s string, font ui.Font) float32 {
 	return w
 }
 
+func (g *Graph) layoutAt(style Style, k, maxWidth float32) *Layout {
+	font := style.Font
+	font.Size = style.Font.Size * k
+	bold := font
+	bold.Weight = 600
+	fm := font.Metrics()
+	lineH := (fm.Ascent + fm.Descent) * 1.25
+	m := metrics{k: k, lineH: lineH, avail: max(0, maxWidth),
+		width: func(s string) float32 { return textWidth(s, font) },
+		bold:  func(s string) float32 { return textWidth(s, bold) },
+	}
+	geo := arrange(g, m)
+	return &Layout{Width: geo.width, Height: geo.height, graph: g, geo: geo, style: style, font: font, bold: bold, k: k, lineH: lineH, asc: fm.Ascent + (lineH-fm.Ascent-fm.Descent)/2}
+}
+
+// LayoutScale 按指定比例整体缩放字号与全部几何间距并完成布局。
+func (g *Graph) LayoutScale(style Style, scale float32) *Layout {
+	if scale <= 0 {
+		scale = 1
+	}
+	return g.layoutAt(style.withDefaults(), scale, 0)
+}
+
 // Layout 按字体测量文字并完成布局。maxWidth>0 时，图比它宽就整体等比缩小。
 func (g *Graph) Layout(style Style, maxWidth float32) *Layout {
 	style = style.withDefaults()
-	build := func(k float32) *Layout {
-		font := style.Font
-		font.Size = style.Font.Size * k
-		bold := font
-		bold.Weight = 600
-		fm := font.Metrics()
-		lineH := (fm.Ascent + fm.Descent) * 1.25
-		m := metrics{k: k, lineH: lineH, avail: max(0, maxWidth),
-			width: func(s string) float32 { return textWidth(s, font) },
-			bold:  func(s string) float32 { return textWidth(s, bold) },
-		}
-		geo := arrange(g, m)
-		return &Layout{Width: geo.width, Height: geo.height, graph: g, geo: geo, style: style, font: font, bold: bold, k: k, lineH: lineH, asc: fm.Ascent + (lineH-fm.Ascent-fm.Descent)/2}
-	}
-	l := build(1)
+	l := g.layoutAt(style, 1, maxWidth)
 	// 文字宽度随字号近似线性变化，缩放后复核一两次即可落到限宽以内。
 	for try := 0; try < 4 && maxWidth > 0 && l.Width > maxWidth && l.k > .3; try++ {
-		l = build(max(.3, l.k*maxWidth/l.Width*.985))
+		l = g.layoutAt(style, max(.3, l.k*maxWidth/l.Width*.985), maxWidth)
 	}
 	return l
 }

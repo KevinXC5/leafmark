@@ -3,6 +3,7 @@ package nativeeditor
 import (
 	"runtime"
 	"sort"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 
@@ -36,6 +37,22 @@ func (e *Editor) onInput(services ui.Services) func(ui.InputEvent) bool {
 				}
 				return false
 			}
+			if b, ok := e.diagramScrollbarAt(x, y); ok {
+				_, track, thumb, hasBar := diagramScrollbarRects(b, e.diagramScrollOffset(b))
+				if hasBar {
+					if x < thumb.X || x > thumb.X+thumb.W {
+						span := max(float32(1), track.W-thumb.W)
+						frac := (x - track.X - thumb.W/2) / span
+						e.setDiagramScroll(b, frac*diagramMaxScroll(b))
+					}
+					e.diagramBarBlock = b.index
+					e.diagramBarDragX = x
+					e.diagramBarStart = e.diagramScrollOffset(b)
+					e.dragging = false
+					e.pressHot = hot{}
+					return true
+				}
+			}
 			if e.toggleTaskAt(x, y) {
 				return true
 			}
@@ -44,8 +61,14 @@ func (e *Editor) onInput(services ui.Services) func(ui.InputEvent) bool {
 				e.pressHot = h
 			}
 			off := e.lay.hit(x, y)
-			if ev.Clicks == 2 && e.requestRawEdit(off) {
-				return true
+			if ev.Clicks == 2 {
+				if e.readOnly {
+					if bi := e.diagramAt(x, y); bi >= 0 && e.requestDiagramPreview(bi) {
+						return true
+					}
+				} else if e.requestRawEdit(off) {
+					return true
+				}
 			}
 			if ev.Clicks >= 3 {
 				e.selectLine(off)
@@ -62,6 +85,18 @@ func (e *Editor) onInput(services ui.Services) func(ui.InputEvent) bool {
 			}
 			return true
 		case ui.InputPointerMove:
+			if e.diagramBarBlock >= 0 {
+				if ev.Button < 0 {
+					e.diagramBarBlock = -1
+				} else if b, ok := findBlockBox(e.lay, e.diagramBarBlock); ok {
+					if _, track, thumb, hasBar := diagramScrollbarRects(b, e.diagramBarStart); hasBar && track.W > thumb.W {
+						dx := (ev.X + e.scroll.X) - e.diagramBarDragX
+						next := e.diagramBarStart + dx*diagramMaxScroll(b)/(track.W-thumb.W)
+						e.setDiagramScroll(b, next)
+					}
+					return true
+				}
+			}
 			if !e.dragging || ev.Button < 0 {
 				// 悬停：只在指针形状变化时要一帧。
 				return e.updatePointer(ev.X+e.scroll.X, ev.Y+e.scroll.Y, ev.Mods)
@@ -73,6 +108,11 @@ func (e *Editor) onInput(services ui.Services) func(ui.InputEvent) bool {
 			return true
 		case ui.InputPointerUp:
 			x, y := ev.X+e.scroll.X, ev.Y+e.scroll.Y
+			if e.diagramBarBlock >= 0 && ev.Button == 0 {
+				e.diagramBarBlock = -1
+				e.updatePointer(x, y, ev.Mods)
+				return true
+			}
 			h := e.pressHot
 			e.dragging, e.pressHot = false, hot{}
 			if h.kind != hotNone && ev.Button == 0 && e.anchor == e.focus && e.hotAt(x, y) == h {
@@ -87,6 +127,22 @@ func (e *Editor) onInput(services ui.Services) func(ui.InputEvent) bool {
 			}
 			return false
 		case ui.InputScroll:
+			x, y := ev.X+e.scroll.X, ev.Y+e.scroll.Y
+			if bi := e.diagramAt(x, y); bi >= 0 {
+				if b, ok := findBlockBox(e.lay, bi); ok && diagramMaxScroll(b) > 0 {
+					delta := ev.DX
+					if delta == 0 && ev.Mods&ui.Shift != 0 {
+						delta = ev.DY
+					}
+					if delta != 0 {
+						changed := e.setDiagramScroll(b, e.diagramScrollOffset(b)+delta)
+						if changed || abs32(ev.DX) > abs32(ev.DY) {
+							services.Invalidate()
+							return true
+						}
+					}
+				}
+			}
 			// 内容在指针下滚过，下一帧按新位置重算指针形状。
 			services.Invalidate()
 			return false
@@ -137,10 +193,10 @@ func (e *Editor) onKey(services ui.Services, ev ui.InputEvent) bool {
 	}
 	switch ev.Key {
 	case ui.KeyLeft, ui.KeyRight, ui.KeyUp, ui.KeyDown, ui.KeyHome, ui.KeyEnd:
-		e.move(ev.Key, ev.Mods&ui.Shift != 0, word || mods == ui.Cmd)
+		e.move(ev.Key, ev.Mods&ui.Shift != 0, word, mods == ui.Cmd)
 		return true
 	case ui.KeyBackspace:
-		e.backspace(word)
+		e.backspace(word, mods == ui.Cmd)
 		return true
 	case ui.KeyDelete:
 		e.deleteForward(word)
@@ -205,11 +261,6 @@ func (e *Editor) onKey(services ui.Services, ev ui.InputEvent) bool {
 			e.Redo()
 			return true
 		}
-	case ui.KeyB:
-		if mods == ui.Cmd {
-			e.Format("bold")
-			return true
-		}
 	}
 	// 可打印字符由随后的 InputText 插入。
 	return mods == 0 || (runtime.GOOS == "darwin" && mods == ui.Alt)
@@ -241,7 +292,7 @@ func (e *Editor) onCommand(services ui.Services, name string) bool {
 	return true
 }
 
-func (e *Editor) move(key ui.Key, extend, extra bool) {
+func (e *Editor) move(key ui.Key, extend, word, cmd bool) {
 	e.cancelCompose()
 	if key != ui.KeyUp && key != ui.KeyDown {
 		e.hasGoalX = false
@@ -254,35 +305,49 @@ func (e *Editor) move(key ui.Key, extend, extra bool) {
 			next = min(e.anchor, e.focus)
 			break
 		}
-		if extra {
+		if cmd && runtime.GOOS == "darwin" {
+			next = e.lineEdge(e.focus, true)
+		} else if word || cmd {
 			next = e.wordBound(e.focus, -1)
 		} else {
-			next = e.clusterBound(e.focus, -1)
+			next = e.skipHiddenCodeNewline(e.clusterBound(e.focus, -1), -1)
 		}
 	case ui.KeyRight:
 		if !extend && e.anchor != e.focus {
 			next = max(e.anchor, e.focus)
 			break
 		}
-		if extra {
+		if cmd && runtime.GOOS == "darwin" {
+			next = e.lineEdge(e.focus, false)
+		} else if word || cmd {
 			next = e.wordBound(e.focus, 1)
 		} else {
-			next = e.clusterBound(e.focus, 1)
+			next = e.skipHiddenCodeNewline(e.clusterBound(e.focus, 1), 1)
 		}
 	case ui.KeyHome:
-		if extra {
+		if word || cmd {
 			next = 0
 		} else {
 			next = e.lineEdge(e.focus, true)
 		}
 	case ui.KeyEnd:
-		if extra {
+		if word || cmd {
 			next = n
 		} else {
 			next = e.lineEdge(e.focus, false)
 		}
-	case ui.KeyUp, ui.KeyDown:
-		next = e.vertical(e.focus, key == ui.KeyDown)
+	case ui.KeyUp:
+		if cmd && runtime.GOOS == "darwin" {
+			next = 0
+		} else {
+			next = e.vertical(e.focus, false)
+		}
+	case ui.KeyDown:
+		if cmd && runtime.GOOS == "darwin" {
+			next = n
+		} else {
+			next = e.vertical(e.focus, true)
+		}
 	}
 	if !extend {
 		e.anchor = next
@@ -290,6 +355,33 @@ func (e *Editor) move(key ui.Key, extend, extra bool) {
 	e.focus = next
 	e.pending = 0
 	e.reveal = true
+}
+
+// skipHiddenCodeNewline 在非源码模式下跳过代码块末尾隐藏的换行符，避免光标看似卡死在行尾。
+func (e *Editor) skipHiddenCodeNewline(offset, dir int) int {
+	if e.sourceMode || offset <= 0 {
+		return offset
+	}
+	blocks := e.doc.Blocks()
+	bi := e.doc.BlockIndexAt(offset - 1)
+	if bi < 0 || bi >= len(blocks) || blocks[bi].Kind != richtext.Code || !strings.HasSuffix(blocks[bi].Code, "\n") {
+		return offset
+	}
+	b, ok := findBlockBox(e.lay, bi)
+	if !ok {
+		return offset
+	}
+	codeEnd := b.origin + b.runes
+	if offset != codeEnd {
+		return offset
+	}
+	if dir > 0 {
+		if bi+1 < len(blocks) {
+			return min(e.doc.Len(), codeEnd+1)
+		}
+		return max(0, codeEnd-1)
+	}
+	return max(0, codeEnd-1)
 }
 
 func (e *Editor) lineEdge(offset int, home bool) int {
@@ -624,7 +716,7 @@ func (e *Editor) selectLine(offset int) {
 	e.focus = e.lineEdge(offset, false)
 }
 
-func (e *Editor) backspace(word bool) {
+func (e *Editor) backspace(word, cmd bool) {
 	e.cancelCompose()
 	if e.anchor != e.focus {
 		e.replaceSelection("")
@@ -636,6 +728,11 @@ func (e *Editor) backspace(word bool) {
 	from := e.clusterBound(e.focus, -1)
 	if word {
 		from = e.wordBound(e.focus, -1)
+	} else if cmd && runtime.GOOS == "darwin" {
+		edge := e.lineEdge(e.focus, true)
+		if edge < e.focus {
+			from = edge
+		}
 	}
 	sel := e.doc.Delete(from, e.focus)
 	e.anchor, e.focus = sel.Start, sel.End

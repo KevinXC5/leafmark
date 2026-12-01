@@ -11,14 +11,84 @@ import (
 type hotKind uint8
 
 const (
-	hotNone     hotKind = iota
-	hotTask             // 任务复选框
-	hotFootRef          // 脚注引用，跳到定义
-	hotFootBack         // 脚注定义的编号或回跳箭头，跳回引用
-	hotLink             // 行内链接或图表节点的链接
-	hotRaw              // 可双击编辑源码的占位卡片、公式与图表
-	hotDetails          // 折叠块标题
+	hotNone           hotKind = iota
+	hotTask                   // 任务复选框
+	hotFootRef                // 脚注引用，跳到定义
+	hotFootBack               // 脚注定义的编号或回跳箭头，跳回引用
+	hotLink                   // 行内链接或图表节点的链接
+	hotRaw                    // 可双击编辑源码的占位卡片、公式与图表
+	hotDetails                // 折叠块标题
+	hotDiagramPreview         // Mermaid 图表右上角的全局预览按钮
 )
+
+// diagramPreviewButtonRect 返回 Mermaid 图表块右上角预览按钮在内容坐标系中的矩形。
+func diagramPreviewButtonRect(b blockBox) ui.Rect {
+	if b.diagram == nil || b.w < 44 || b.h < 34 {
+		return ui.Rect{}
+	}
+	return ui.Rect{X: b.x + b.w - 32, Y: b.y + 8, W: 26, H: 26}
+}
+
+func diagramMaxScroll(b blockBox) float32 {
+	if b.diagram == nil || b.diagram.Width <= b.w {
+		return 0
+	}
+	return b.diagram.Width - b.w
+}
+
+func (e *Editor) diagramScrollOffset(b blockBox) float32 {
+	maxX := diagramMaxScroll(b)
+	if maxX <= 0 || e.diagramScroll == nil {
+		return 0
+	}
+	return min(maxX, max(0, e.diagramScroll[b.index]))
+}
+
+func (e *Editor) setDiagramScroll(b blockBox, x float32) bool {
+	maxX := diagramMaxScroll(b)
+	if maxX <= 0 {
+		return false
+	}
+	next := min(maxX, max(0, x))
+	if e.diagramScroll == nil {
+		e.diagramScroll = map[int]float32{}
+	}
+	if e.diagramScroll[b.index] == next {
+		return false
+	}
+	e.diagramScroll[b.index] = next
+	return true
+}
+
+func diagramDrawX(b blockBox, scrollX float32) float32 {
+	if b.diagram != nil && b.diagram.Width > b.w {
+		return b.x - scrollX
+	}
+	return b.x + max(0, (b.w-b.diagram.Width)/2)
+}
+
+// diagramScrollbarRects 返回超宽图表底部横向滚动条的命中区、轨道与滑块矩形（内容坐标）。
+func diagramScrollbarRects(b blockBox, scrollX float32) (hit, track, thumb ui.Rect, ok bool) {
+	maxX := diagramMaxScroll(b)
+	if maxX <= 0 || b.w < 32 {
+		return ui.Rect{}, ui.Rect{}, ui.Rect{}, false
+	}
+	hit = ui.Rect{X: b.x, Y: b.y + b.h - diagramScrollbarH, W: b.w, H: diagramScrollbarH}
+	track = ui.Rect{X: b.x + 6, Y: b.y + b.h - diagramScrollbarH + 4, W: b.w - 12, H: 6}
+	thumbW := min(track.W, max(24, track.W*(b.w/b.diagram.Width)))
+	frac := min(1, max(0, scrollX/maxX))
+	thumb = ui.Rect{X: track.X + (track.W-thumbW)*frac, Y: track.Y, W: thumbW, H: track.H}
+	return hit, track, thumb, true
+}
+
+func (e *Editor) diagramScrollbarAt(x, y float32) (blockBox, bool) {
+	for _, b := range e.lay.blocks {
+		if hit, _, _, ok := diagramScrollbarRects(b, e.diagramScrollOffset(b)); ok && hit.Contains(x, y) {
+			return b, true
+		}
+	}
+	return blockBox{}, false
+}
 
 // hot 是一次命中的结果。value 是脚注标签或链接地址，block 是所在块。
 type hot struct {
@@ -79,7 +149,14 @@ func (e *Editor) hotAt(x, y float32) hot {
 		}
 		if b.raw {
 			if b.diagram != nil {
-				dx, dy := b.x+max(0, (b.w-b.diagram.Width)/2), b.y+8
+				scrollX := e.diagramScrollOffset(b)
+				if hit, _, _, ok := diagramScrollbarRects(b, scrollX); ok && hit.Contains(x, y) {
+					return hot{}
+				}
+				if e.previewDiagram != nil && diagramPreviewButtonRect(b).Contains(x, y) {
+					return hot{kind: hotDiagramPreview, block: b.index}
+				}
+				dx, dy := diagramDrawX(b, scrollX), b.y+8
 				if h, ok := b.diagram.HitTest(x-dx, y-dy); ok && openable(h.URL) {
 					return hot{kind: hotLink, value: h.URL, block: b.index}
 				}
@@ -115,7 +192,7 @@ func (e *Editor) hotAt(x, y float32) hot {
 // 链接在阅读模式下单击打开，编辑模式下要按住 Mod，普通单击仍用于放置光标。
 func (e *Editor) clickable(h hot, mods ui.Modifiers) bool {
 	switch h.kind {
-	case hotFootRef, hotFootBack, hotDetails:
+	case hotFootRef, hotFootBack, hotDetails, hotDiagramPreview:
 		return true
 	case hotLink:
 		return e.readOnly || mods&ui.Cmd != 0
@@ -124,27 +201,46 @@ func (e *Editor) clickable(h hot, mods ui.Modifiers) bool {
 	}
 }
 
-// updatePointer 按指针位置决定是否显示小手，返回是否有变化。
-func (e *Editor) updatePointer(x, y float32, mods ui.Modifiers) bool {
-	hand := false
-	if !e.dragging {
-		switch h := e.hotAt(x, y); h.kind {
-		case hotTask:
-			hand = !e.readOnly
-		case hotRaw:
-			hand = !e.readOnly && e.editRaw != nil
-		default:
-			hand = e.clickable(h, mods)
+// diagramAt 返回坐标 (x, y) 所在的 Mermaid 图表块下标，未命中时返回 -1。
+func (e *Editor) diagramAt(x, y float32) int {
+	for _, b := range e.lay.blocks {
+		if b.diagram != nil && x >= b.x && x < b.x+b.w && y >= b.y && y < b.y+b.h {
+			return b.index
 		}
 	}
-	changed := hand != e.hand
+	return -1
+}
+
+// updatePointer 按指针位置决定是否显示小手以及是否悬停在图表上，返回是否有变化。
+func (e *Editor) updatePointer(x, y float32, mods ui.Modifiers) bool {
+	hand := false
+	hoverDiagram := -1
+	if !e.dragging {
+		hoverDiagram = e.diagramAt(x, y)
+		if _, ok := e.diagramScrollbarAt(x, y); ok {
+			hand = true
+		} else {
+			switch h := e.hotAt(x, y); h.kind {
+			case hotTask:
+				hand = !e.readOnly
+			case hotRaw:
+				hand = !e.readOnly && e.editRaw != nil
+			default:
+				hand = e.clickable(h, mods)
+			}
+		}
+	}
+	changed := hand != e.hand || hoverDiagram != e.hoverDiagram
 	e.hand = hand
+	e.hoverDiagram = hoverDiagram
 	return changed
 }
 
-// activate 执行单击动作：脚注往返跳转或打开链接。
+// activate 执行单击动作：图表预览、折叠块、脚注往返跳转或打开链接。
 func (e *Editor) activate(services ui.Services, h hot) {
 	switch h.kind {
+	case hotDiagramPreview:
+		e.requestDiagramPreview(h.block)
 	case hotDetails:
 		if e.collapsed == nil {
 			e.collapsed = map[int]bool{}

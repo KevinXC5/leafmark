@@ -58,46 +58,54 @@ type Editor struct {
 	wantFocus      bool // 下一帧把键盘焦点交还给正文
 	focusMode      bool // 淡化光标所在块之外的内容
 	editRaw        func(index int, source string)
+	previewDiagram func(index int, source string)
 	typewriter     bool    // 光标所在行保持在视口中部
 	revealed       bool    // 滚动位置来自上一次光标定位
 	revealY        float32 // 上一次定位得到的纵向滚动
 	readOnly       bool    // 阅读模式：只能选择、复制、查找和点击链接
 	openLink       func(url string)
 	hand           bool // 指针下是可点击内容，显示小手
+	hoverDiagram   int  // 指针当前悬停的 Mermaid 图表块下标，-1 表示未悬停
 	pressHot       hot  // 按下时指针下的可点击内容，松开时仍在其上且没有拖选才触发
 	// 指针最近一次在视口内的位置与修饰键：滚动、重排或切换模式后内容在指针下变了，按它重算指针形状。
-	hoverX, hoverY float32
-	hoverMods      ui.Modifiers
-	hovered        bool
-	sourceMode     bool // 整篇是一块等宽纯文本，Markdown 原样返回
-	sourceSyntax   func(string) []SourceSpan
-	sourcePalette  [6]ui.Color
-	sourceKey      sourceLayoutKey // 上一次源码排版的输入，未变时复用 sourceLay
-	sourceLay      layout
-	sourceLaid     bool
-	wysiwygKey     wysiwygLayoutKey // 上一次原位排版的输入，未变时复用 wysiwygLay
-	wysiwygLay     layout
-	wysiwygLaid    bool
-	flowCount      int          // 实际调用 flow 的次数，供测试核对排版缓存命中
-	bounds         ui.Rect      // 最近一帧 Scroll 元素在父容器中的矩形
-	collapsed      map[int]bool // details 容器的视图折叠，不写入文档
-	collapseRev    uint64       // 折叠状态版本号，供排版缓存失效
+	hoverX, hoverY  float32
+	hoverMods       ui.Modifiers
+	hovered         bool
+	sourceMode      bool // 整篇是一块等宽纯文本，Markdown 原样返回
+	sourceSyntax    func(string) []SourceSpan
+	sourcePalette   [6]ui.Color
+	sourceKey       sourceLayoutKey // 上一次源码排版的输入，未变时复用 sourceLay
+	sourceLay       layout
+	sourceLaid      bool
+	wysiwygKey      wysiwygLayoutKey // 上一次原位排版的输入，未变时复用 wysiwygLay
+	wysiwygLay      layout
+	wysiwygLaid     bool
+	flowCount       int             // 实际调用 flow 的次数，供测试核对排版缓存命中
+	bounds          ui.Rect         // 最近一帧 Scroll 元素在父容器中的矩形
+	collapsed       map[int]bool    // details 容器的视图折叠，不写入文档
+	collapseRev     uint64          // 折叠状态版本号，供排版缓存失效
+	diagramScroll   map[int]float32 // 超宽 Mermaid 图表块的横向滚动偏移（按块下标）
+	diagramBarBlock int             // 正在拖动横向滚动条的图表块下标，-1 表示未拖动
+	diagramBarDragX float32         // 按下滚动条时的内容横坐标
+	diagramBarStart float32         // 按下滚动条时的横向滚动偏移
 }
 
 // New 用 Markdown 创建一个编辑器。
 func New(markdown string) *Editor {
 	return &Editor{
-		doc:         richtext.Parse(markdown),
-		collapsed:   map[int]bool{},
-		fontSize:    15,
-		cache:       newShapeCache(),
-		images:      map[string]*Picture{},
-		fetched:     map[string]struct{}{},
-		remoteBytes: map[string]int{},
-		failedAt:    map[string]time.Time{},
-		imgCh:       make(chan imageResult, 8),
-		client:      &http.Client{Timeout: 8 * time.Second},
-		wordMod:     wordModifier(),
+		doc:             richtext.Parse(markdown),
+		collapsed:       map[int]bool{},
+		fontSize:        15,
+		hoverDiagram:    -1,
+		diagramBarBlock: -1,
+		cache:           newShapeCache(),
+		images:          map[string]*Picture{},
+		fetched:         map[string]struct{}{},
+		remoteBytes:     map[string]int{},
+		failedAt:        map[string]time.Time{},
+		imgCh:           make(chan imageResult, 8),
+		client:          &http.Client{Timeout: 8 * time.Second},
+		wordMod:         wordModifier(),
 	}
 }
 

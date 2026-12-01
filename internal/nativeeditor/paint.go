@@ -231,7 +231,40 @@ func (e *Editor) paintBlock(p *ui.Painter, r ui.Rect, b blockBox, top, bottom fl
 			return
 		}
 		if b.diagram != nil {
-			b.diagram.Paint(p, x+max(0, (b.w-b.diagram.Width)/2), y+8)
+			scrollX := e.diagramScrollOffset(b)
+			if b.diagram.Width > b.w {
+				// 超宽图表限制在正文列宽容器内绘制，底部展示横向滚动条。
+				clipH := max(0, b.h-diagramScrollbarH)
+				p.Clip(ui.Rect{X: x, Y: y, W: b.w, H: clipH}, 0, func() {
+					b.diagram.Paint(p, x-scrollX, y+8)
+				})
+				if hit, track, thumb, ok := diagramScrollbarRects(b, scrollX); ok {
+					tr := ui.Rect{X: r.X + track.X, Y: r.Y + track.Y, W: track.W, H: track.H}
+					th := ui.Rect{X: r.X + thumb.X, Y: r.Y + thumb.Y, W: thumb.W, H: thumb.H}
+					p.Fill(tr, theme.Border.Alpha(.45), tr.H/2)
+					thumbColor := theme.TextMuted.Alpha(.38)
+					if e.diagramBarBlock == b.index || (e.hovered && hit.Contains(e.hoverX+e.scroll.X, e.hoverY+e.scroll.Y)) {
+						thumbColor = theme.TextMuted.Alpha(.65)
+					}
+					p.Fill(th, thumbColor, th.H/2)
+				}
+			} else {
+				b.diagram.Paint(p, x+max(0, (b.w-b.diagram.Width)/2), y+8)
+			}
+			if e.previewDiagram != nil && e.hovered && e.hoverDiagram == b.index {
+				if btn := diagramPreviewButtonRect(b); btn.W > 0 {
+					br := ui.Rect{X: r.X + btn.X, Y: r.Y + btn.Y, W: btn.W, H: btn.H}
+					bg := theme.Surface.Alpha(.92)
+					ink := theme.TextMuted
+					if btn.Contains(e.hoverX+e.scroll.X, e.hoverY+e.scroll.Y) {
+						bg = theme.SurfaceHover
+						ink = theme.Text
+					}
+					p.Fill(br, bg, 6)
+					p.Stroke(br, theme.Border, 6, 1)
+					paintExpandIcon(p, br, ink)
+				}
+			}
 			return
 		}
 		p.Fill(ui.Rect{X: x, Y: y, W: b.w, H: b.h}, theme.Surface, containerRadius)
@@ -250,6 +283,19 @@ func (e *Editor) paintBlock(p *ui.Painter, r ui.Rect, b blockBox, top, bottom fl
 	case richtext.TableBlock:
 		e.paintTableGrid(p, x, y, b, top, bottom, clip, theme)
 	}
+}
+
+// paintExpandIcon 在按钮矩形内居中画一个展开全屏的对角双箭头图标。
+func paintExpandIcon(p *ui.Painter, r ui.Rect, c ui.Color) {
+	cx, cy := r.X+r.W/2, r.Y+r.H/2
+	const d = float32(5.5)
+	const arm = float32(3.6)
+	tr := new(ui.Path).MoveTo(cx+d-arm, cy-d).LineTo(cx+d, cy-d).LineTo(cx+d, cy-d+arm)
+	p.StrokePath(tr, 1.4, c)
+	p.Line(cx+1.2, cy-1.2, cx+d, cy-d, 1.4, c)
+	bl := new(ui.Path).MoveTo(cx-d+arm, cy+d).LineTo(cx-d, cy+d).LineTo(cx-d, cy+d-arm)
+	p.StrokePath(bl, 1.4, c)
+	p.Line(cx-1.2, cy+1.2, cx-d, cy+d, 1.4, c)
 }
 
 // paintBulb 在 16×16 的范围内画灯泡轮廓，坐标取自 24 单位的图标网格。

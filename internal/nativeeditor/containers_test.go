@@ -1081,3 +1081,48 @@ func TestTablePreservesShortColumns(t *testing.T) {
 		t.Fatal("重新排版不应改写表格原文")
 	}
 }
+
+func TestWideDiagramHorizontalScrollbar(t *testing.T) {
+	src := "```mermaid\nsequenceDiagram\n" +
+		"P1->>P2: step-1\nP2->>P3: step-2\nP3->>P4: step-3\nP4->>P5: step-4\n" +
+		"P5->>P6: step-5\nP6->>P7: step-6\nP7->>P8: step-7\nP8->>P9: step-8\n" +
+		"P9->>P10: step-9\nP10->>P11: step-10\nP11->>P12: step-11\n" +
+		"```"
+	ed := New(src)
+	view := ui.NewTester(ed.View, 420, 600)
+	view.Frame()
+
+	if len(ed.lay.blocks) == 0 || ed.lay.blocks[0].diagram == nil {
+		t.Fatal("超宽 Mermaid 图表未排版")
+	}
+	box := ed.lay.blocks[0]
+	if box.diagram.Width <= box.w {
+		t.Fatalf("测试样例未触发超宽：diagram=%v col=%v", box.diagram.Width, box.w)
+	}
+	if box.h != box.diagram.Height+16+diagramScrollbarH {
+		t.Fatalf("超宽图表应预留底部横向滚动条高度：got=%v want=%v", box.h, box.diagram.Height+16+diagramScrollbarH)
+	}
+	hit, track, thumb, ok := diagramScrollbarRects(box, 0)
+	if !ok || thumb.W >= track.W || hit.H != diagramScrollbarH {
+		t.Fatalf("超宽图表应生成有效横向滚动条：ok=%v track=%+v thumb=%+v", ok, track, thumb)
+	}
+
+	// 触控板横向滚轮可驱动图表横向滚动。
+	cx, cy := box.x+box.w/2, box.y+box.h/2
+	if !ed.HandleInput(nil, ui.InputEvent{Kind: ui.InputScroll, X: cx, Y: cy, DX: 80}) {
+		t.Fatal("超宽图表应消费横向滚动事件")
+	}
+	if ed.diagramScrollOffset(box) <= 0 {
+		t.Fatal("横向滚动后图表偏移未增加")
+	}
+
+	// 点击滚动条轨道右侧应跳转到更靠右的位置。
+	before := ed.diagramScrollOffset(box)
+	clickX := track.X + track.W - 4
+	clickY := track.Y + track.H/2
+	ed.HandleInput(nil, ui.InputEvent{Kind: ui.InputPointerDown, Button: 0, X: clickX, Y: clickY})
+	ed.HandleInput(nil, ui.InputEvent{Kind: ui.InputPointerUp, Button: 0, X: clickX, Y: clickY})
+	if ed.diagramScrollOffset(box) <= before {
+		t.Fatalf("点击横向滚动条轨道后应向右滚动：before=%v after=%v", before, ed.diagramScrollOffset(box))
+	}
+}

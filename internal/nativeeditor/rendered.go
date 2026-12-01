@@ -199,6 +199,9 @@ func mermaidSource(raw string) (string, bool) {
 	return strings.Join(lines[1:len(lines)-1], "\n"), true
 }
 
+// diagramScrollbarH 是超宽 Mermaid 图表容器底部横向滚动条预留的高度。
+const diagramScrollbarH float32 = 14
+
 // placeRendered 尝试把原文块排成块级公式或流程图，成功时返回高度。
 func placeRendered(box *blockBox, raw string, fontSize float32, cache *shapeCache, lay *layout) (float32, bool) {
 	h := float32(0)
@@ -209,6 +212,9 @@ func placeRendered(box *blockBox, raw string, fontSize float32, cache *shapeCach
 	} else if src, ok := mermaidSource(raw); ok {
 		if box.diagram = cache.diagram(src, box.w); box.diagram != nil {
 			h = box.diagram.Height + 16
+			if box.diagram.Width > box.w {
+				h += diagramScrollbarH
+			}
 		}
 	}
 	if h == 0 {

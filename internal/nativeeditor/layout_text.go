@@ -18,6 +18,7 @@ type styled struct {
 	underline, kbd      bool
 	link                string
 	image               string // 行内图片地址
+	imageAlt            string // 行内图片替代文字（不改变文档 rune 坐标）
 	imageBlock          bool   // 独占源文本一行的图片，即使与图注同属一个段落也按正文宽度显示
 	imageSize           string
 	footnote            string // 脚注引用，text 是标签
@@ -60,7 +61,7 @@ func runsToStyled(runs []richtext.Run) []styled {
 			}
 			s.imageBlock = strings.TrimSpace(left) == "" && strings.TrimSpace(right) == ""
 			if r.Image.Alt != "" {
-				s.text = r.Image.Alt
+				s.imageAlt = r.Image.Alt
 			}
 		}
 		out = append(out, s)
@@ -182,7 +183,7 @@ func placeText(box *blockBox, b richtext.Block, inner, fontSize, ratio float32, 
 				}
 			}
 			if seg.image != "" && !seg.partial {
-				alt := seg.text
+				alt := seg.imageAlt
 				if alt == "" || alt == "\ufffc" {
 					alt = "图片"
 				}

@@ -1,0 +1,19 @@
+kind="" direction=0 size=343.09x678.00
+node A x=235.16 y=27.00 w=73.20 h=38.00
+node B x=179.19 y=134.00 w=86.32 h=56.00
+node C x=86.00 y=241.00 w=156.00 h=38.00
+node D x=244.40 y=241.00 w=80.80 h=38.00
+node E x=160.54 y=346.00 w=67.00 h=52.00
+node F x=155.87 y=453.00 w=42.00 h=42.00
+node G x=158.24 y=553.00 w=86.00 h=38.00
+node H x=203.24 y=651.00 w=73.20 h=38.00
+route A->B loop=false horiz=false label="" pts= 228.66,46.00 179.19,106.00
+route B->C loop=false horiz=false label="是" pts= 179.19,162.00 86.00,222.00
+route B->D loop=false horiz=false label="否" pts= 179.19,162.00 244.40,222.00
+route C->E loop=false horiz=false label="" pts= 86.00,260.00 154.04,320.00
+route D->E loop=false horiz=false label="" pts= 244.40,260.00 167.04,320.00
+route E->F loop=false horiz=false label="" pts= 160.54,372.00 155.87,432.00
+route F->G loop=false horiz=false label="" pts= 155.87,474.00 158.24,534.00
+route G->H loop=false horiz=false label="" pts= 158.24,572.00 196.74,632.00
+route C->C loop=true horiz=false label="" pts= 164.00,234.00 194.00,219.00 194.00,263.00 164.00,248.00
+route H->A loop=false horiz=false label="" pts= 209.74,632.00 248.24,553.00 264.68,453.00 288.15,346.00 335.09,241.00 277.13,134.00 241.66,46.00

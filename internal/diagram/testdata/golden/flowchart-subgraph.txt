@@ -1,0 +1,14 @@
+kind="" direction=0 size=201.00x604.00
+node S x=100.50 y=27.00 w=129.00 h=38.00
+node A x=100.50 y=137.00 w=129.00 h=38.00
+node B x=100.50 y=247.00 w=129.00 h=38.00
+node C x=100.50 y=357.00 w=129.00 h=38.00
+node D x=100.50 y=467.00 w=129.00 h=38.00
+node T x=100.50 y=577.00 w=129.00 h=38.00
+frame 外层 x=8.00 y=78.00 w=185.00 h=436.00
+frame 内层 x=22.00 y=298.00 w=157.00 h=202.00
+route S->A loop=false horiz=false label="" pts= 100.50,46.00 100.50,118.00
+route A->B loop=false horiz=false label="" pts= 100.50,156.00 100.50,228.00
+route C->D loop=false horiz=false label="" pts= 100.50,376.00 100.50,448.00
+route B->C loop=false horiz=false label="" pts= 100.50,266.00 100.50,338.00
+route D->T loop=false horiz=false label="" pts= 100.50,486.00 100.50,558.00

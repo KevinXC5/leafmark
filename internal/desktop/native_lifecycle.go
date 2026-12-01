@@ -120,6 +120,7 @@ func (a *nativeApp) View(c *ui.Context) {
 	a.viewPrompt(c)
 	a.viewRawEditor(c)
 	a.viewUpdateDialog(c)
+	a.viewDiagramPreview(c)
 	// 编辑器输入在本帧内处理完毕；有活跃编辑或待自动保存时保持 250ms 响应，空闲时按外部文件检查周期唤醒。
 	c.After(a.nextFrameDelay(now, edited))
 	// 验证只在真实帧构建完成后插入操作，不走网页。
@@ -266,6 +267,10 @@ func (a *nativeApp) handleShortcuts(c *ui.Context) {
 			}
 			break
 		}
+		return
+	}
+	// 输入弹窗或图表全屏预览打开时，不将快捷键作用于底层正文。
+	if a.promptOpen || a.rawOpen || a.diagramPreviewOpen {
 		return
 	}
 	source := sourceMode(a.active())

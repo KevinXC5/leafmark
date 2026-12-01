@@ -475,3 +475,35 @@ func TestLocalWindowWordAndClusterBounds(t *testing.T) {
 		t.Fatalf("ZWJ emoji 向左簇边界 = %d，期望 %d", got, emojiStart)
 	}
 }
+
+func TestInlineImageWithAltKeepsOffsets(t *testing.T) {
+	ed, tt := newTest(t, "前 ![替代文字](a.png) 后\n")
+	tt.Frame()
+	afterAt := offsetOf(t, ed, "后")
+	x, y, h := ed.PointForOffset(afterAt)
+	tt.ClickAt(x, y+h/2)
+	if a, _ := ed.Selection(); a != afterAt {
+		t.Fatalf("行内图片含 alt 后点击偏移错位：got %d want %d", a, afterAt)
+	}
+	tt.Type("缀")
+	if !strings.Contains(ed.Markdown(), "![替代文字](a.png) 缀后") {
+		t.Fatalf("行内图片含 alt 后输入错位：%q", ed.Markdown())
+	}
+}
+
+func TestCodeBlockTrailingNewlineCursorDoesNotStick(t *testing.T) {
+	ed, tt := newTest(t, "```go\nabc\n```\n\n后文\n")
+	tt.Frame()
+	ed.SetSelection(3, 3)
+	tt.Frame()
+	tt.Key(0, ui.KeyRight)
+	nextAt := offsetOf(t, ed, "后文")
+	if a, _ := ed.Selection(); a != nextAt {
+		t.Fatalf("代码块末尾向右移动应跳过隐藏换行到后文(%d)，实际 %d", nextAt, a)
+	}
+	tt.Key(0, ui.KeyLeft)
+	if a, _ := ed.Selection(); a != 3 {
+		t.Fatalf("从后文向左移动应回到代码末行末尾(3)，实际 %d", a)
+	}
+}
+

@@ -32,7 +32,10 @@ func Parse(src string) (*Graph, error) {
 	case "sequenceDiagram", "gantt", "pie", "classDiagram", "stateDiagram", "stateDiagram-v2", "erDiagram":
 		other := stmts[1:]
 		if word == "pie" {
-			rest = strings.TrimSpace(strings.TrimPrefix(rest, "showData"))
+			if rest == "showData" || strings.HasPrefix(rest, "showData ") || strings.HasPrefix(rest, "showData\t") {
+				other = append([]statement{{text: "showData", line: stmts[0].line}}, other...)
+				rest = strings.TrimSpace(rest[len("showData"):])
+			}
 		}
 		if rest != "" {
 			other = append([]statement{{text: rest, line: stmts[0].line}}, other...)

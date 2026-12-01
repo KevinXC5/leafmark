@@ -1,0 +1,10 @@
+kind="gantt" direction=0 size=656.00x246.00
+text "计划" x=328.00 y=20.00 anchor=0
+text "2024-01-01" x=100.00 y=78.00 anchor=0
+text "2024-01-03" x=230.00 y=78.00 anchor=0
+text "2024-01-05" x=360.00 y=78.00 anchor=0
+text "2024-01-07" x=490.00 y=78.00 anchor=0
+text "2024-01-09" x=620.00 y=78.00 anchor=0
+text "准备" x=50.00 y=118.00 anchor=0
+text "调研" x=50.00 y=152.00 anchor=0
+text "开发" x=50.00 y=196.00 anchor=0

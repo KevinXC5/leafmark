@@ -132,8 +132,29 @@ func (e *Editor) cellSpan(block, index int) (start, end, row, col int) {
 	return pos, pos, 0, 0
 }
 
-// contextMenu 是正文的右键菜单：剪贴板命令，以及表格里的行列操作。
+// contextMenu 是正文的右键菜单：图表预览、剪贴板命令，以及表格里的行列操作。
 func (e *Editor) contextMenu(services ui.Services, m *ui.Menu) {
+	blocks := e.doc.Blocks()
+	if bi := e.doc.BlockIndexAt(e.focus); bi >= 0 && bi < len(blocks) && blocks[bi].Kind == richtext.Raw {
+		if src, ok := mermaidSource(blocks[bi].Raw); ok {
+			added := false
+			if e.previewDiagram != nil {
+				added = true
+				if m.Item("全屏预览图表").Chosen() {
+					e.previewDiagram(bi, src)
+				}
+			}
+			if !e.readOnly && e.editRaw != nil {
+				added = true
+				if m.Item("编辑图表源码").Chosen() {
+					e.editRaw(bi, strings.TrimRight(blocks[bi].Raw, " \t\r\n"))
+				}
+			}
+			if added {
+				m.Separator()
+			}
+		}
+	}
 	sel := e.selection()
 	empty := sel.Start == sel.End
 	if e.readOnly {
@@ -203,6 +224,28 @@ func (e *Editor) contextMenu(services ui.Services, m *ui.Menu) {
 
 // SetEditRaw 设置双击原文占位块（公式、图表、HTML 等）时的回调，由宿主弹出源码编辑框。
 func (e *Editor) SetEditRaw(fn func(index int, source string)) { e.editRaw = fn }
+
+// SetPreviewDiagram 设置打开 Mermaid 图表全局预览的回调。
+func (e *Editor) SetPreviewDiagram(fn func(index int, source string)) { e.previewDiagram = fn }
+
+// requestDiagramPreview 在 bi 指向 Mermaid 图表块时触发宿主的全局预览。
+func (e *Editor) requestDiagramPreview(bi int) bool {
+	if e.previewDiagram == nil {
+		return false
+	}
+	blocks := e.doc.Blocks()
+	if bi < 0 || bi >= len(blocks) || blocks[bi].Kind != richtext.Raw {
+		return false
+	}
+	src, ok := mermaidSource(blocks[bi].Raw)
+	if !ok {
+		return false
+	}
+	e.cancelCompose()
+	e.dragging = false
+	e.previewDiagram(bi, src)
+	return true
+}
 
 // requestRawEdit 在 off 落在原文占位块上时请求宿主编辑它的源码。
 func (e *Editor) requestRawEdit(off int) bool {

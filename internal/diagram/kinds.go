@@ -9,6 +9,10 @@ import (
 	"time"
 )
 
+var dateLikeValue = regexp.MustCompile(`^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}(?:[ T].*)?$`)
+
+func looksLikeDate(s string) bool { return dateLikeValue.MatchString(strings.TrimSpace(s)) }
+
 // Attributes 是安全的 Mermaid 样式子集，不执行 CSS 或脚本。
 type Attributes struct {
 	Fill, Stroke, Color string
@@ -19,7 +23,7 @@ type Attributes struct {
 type sequenceEvent struct {
 	kind, from, to, text string
 	dashed               bool
-	open                 bool // >> 与 ) 是开口箭头
+	head                 Arrow
 }
 type ganttTask struct {
 	id, text, section, status string
@@ -49,21 +53,26 @@ func parseOther(kind string, stmts []statement) (*Graph, error) {
 		switch relation {
 		case "<|--", "--|>":
 			e.Head = ArrowTriangle
+		case "<|..", "..|>":
+			e.Head = ArrowTriangle
+			e.Line = LineDotted
 		case "*--", "--*":
 			e.Head = ArrowDiamondFilled
 		case "o--", "--o":
 			e.Head = ArrowDiamond
 		case "<..", "..>":
-			e.Head = ArrowTriangle
+			e.Head = ArrowOpen
 			e.Line = LineDotted
 		case "<--", "-->":
 			e.Head = ArrowOpen
 		case "..":
-			e.Head = ArrowOpen
+			e.Head = ArrowNone
 			e.Line = LineDotted
+		case "--":
+			e.Head = ArrowNone
 		}
 		// 标记在左侧时箭头指向起点，布局上调换两端，绘制仍从 From 指向 To。
-		if relation == "<|--" || relation == "*--" || relation == "o--" || relation == "<.." || relation == "<--" {
+		if relation == "<|--" || relation == "<|.." || relation == "*--" || relation == "o--" || relation == "<.." || relation == "<--" {
 			e.from, e.to = bi, ai
 		}
 		g.Edges = append(g.Edges, e)
@@ -92,6 +101,10 @@ func parseOther(kind string, stmts []statement) (*Graph, error) {
 		}
 		switch kind {
 		case "pie":
+			if word == "showData" && rest == "" {
+				g.showData = true
+				continue
+			}
 			m := regexp.MustCompile(`^"(.*)"\s*:\s*([0-9]+(?:\.[0-9]+)?)$`).FindStringSubmatch(s)
 			if m == nil {
 				return fail()
@@ -168,7 +181,16 @@ func parseOther(kind string, stmts []statement) (*Graph, error) {
 			}
 			add(m[1], "")
 			add(m[4], "")
-			g.sequence = append(g.sequence, sequenceEvent{kind: "message", from: m[1], to: m[4], text: cleanText(m[5]), dashed: strings.HasPrefix(m[2], "--"), open: strings.Contains(m[2], ">>") || strings.Contains(m[2], ")")})
+			head := ArrowNone
+			switch {
+			case strings.HasSuffix(m[2], ">>"):
+				head = ArrowNormal
+			case strings.HasSuffix(m[2], ")"):
+				head = ArrowOpen
+			case strings.HasSuffix(m[2], "x"):
+				head = ArrowCross
+			}
+			g.sequence = append(g.sequence, sequenceEvent{kind: "message", from: m[1], to: m[4], text: cleanText(m[5]), dashed: strings.HasPrefix(m[2], "--"), head: head})
 			if m[3] == "+" {
 				g.sequence = append(g.sequence, sequenceEvent{kind: "activate", from: m[4]})
 			}
@@ -220,12 +242,16 @@ func parseOther(kind string, stmts []statement) (*Graph, error) {
 							start = task.end
 						}
 					}
+				} else if parsed, err := time.Parse(dateFormat, parts[0]); err == nil {
+					start = parsed
+				} else if looksLikeDate(parts[0]) {
+					// Do not reinterpret a malformed calendar date as a task ID:
+					// doing so silently carries the previous task's end date forward.
+					return fail()
+				} else if !previous.IsZero() && parts[0] != "" {
+					id = parts[0]
 				} else {
-					var err error
-					start, err = time.Parse(dateFormat, parts[0])
-					if err != nil {
-						return fail()
-					}
+					return fail()
 				}
 			}
 			if start.IsZero() {
@@ -344,6 +370,18 @@ func parseOther(kind string, stmts []statement) (*Graph, error) {
 				}
 				continue
 			}
+			if kind == "classDiagram" && strings.HasPrefix(s, "<<") {
+				if j := strings.Index(s, ">>"); j > 2 {
+					anno := cleanText(s[2:j])
+					id := strings.TrimSpace(s[j+2:])
+					if id != "" && !strings.ContainsAny(id, " \t:") {
+						n := add(id, "")
+						n.Shape = ShapeClass
+						n.annotation = anno
+						continue
+					}
+				}
+			}
 			if kind == "classDiagram" {
 				if id, member, ok := strings.Cut(s, ":"); ok && !strings.ContainsAny(id, "<>|.*-") {
 					n := add(strings.TrimSpace(id), "")
@@ -358,7 +396,7 @@ func parseOther(kind string, stmts []statement) (*Graph, error) {
 					continue
 				}
 			}
-			pattern := `^(\S+?)\s*(?:"([^"]*)"\s*)?(<\|--|--\|>|\*--|--\*|o--|--o|<\.\.|\.\.>|<--|-->|--|\.\.)\s*(?:"([^"]*)"\s*)?(\S+?)(?:\s*:\s*(.*))?$`
+			pattern := `^(\S+?)\s*(?:"([^"]*)"\s*)?(<\|--|--\|>|<\|\.\.|\.\.\|>|\*--|--\*|o--|--o|<\.\.|\.\.>|<--|-->|--|\.\.)\s*(?:"([^"]*)"\s*)?(\S+?)(?:\s*:\s*(.*))?$`
 			if kind == "erDiagram" {
 				pattern = `^(\S+)\s+([|o}{]{2})(--|\.\.)([|o}{]{2})\s+(\S+)\s*:\s*(.*)$`
 			}
@@ -397,13 +435,31 @@ func parseOther(kind string, stmts []statement) (*Graph, error) {
 				g.Direction = d
 				continue
 			}
+			if word == "note" || word == "Note" {
+				pos, text, ok := strings.Cut(rest, ":")
+				if !ok {
+					return fail()
+				}
+				where, target := cutWord(pos)
+				if where != "left" && where != "right" {
+					return fail()
+				}
+				target = strings.TrimSpace(strings.TrimPrefix(target, "of "))
+				if target == "" {
+					return fail()
+				}
+				add(target, "")
+				n := add(fmt.Sprintf("__note%d", len(g.Nodes)), text)
+				n.Shape = ShapeNote
+				n.noteTarget = target
+				n.noteSide = where
+				continue
+			}
 			if word == "state" {
 				if strings.HasSuffix(rest, "{") {
 					id := strings.TrimSpace(strings.TrimSuffix(rest, "{"))
-					if strings.Contains(id, " as ") {
-						label, alias, _ := strings.Cut(id, " as ")
-						id = alias
-						add(id, label)
+					if label, alias, ok := strings.Cut(id, " as "); ok {
+						id = strings.TrimSpace(alias) + "[" + cleanText(label) + "]"
 					}
 					if err := p.openSubgraph(id); err != nil {
 						return nil, err
