@@ -140,3 +140,22 @@ func index(s, sub string) int {
 	}
 	return -1
 }
+
+func TestLinkSpanAt(t *testing.T) {
+	d := Parse("见 [Agent 流水线设计](./agent.md) 与 [Control](./ctrl.md)，尾注[^a]。\n\n[^a]: 定义\n")
+	// "见 " = 2 runes, "Agent 流水线设计" = 11 runes (indices 2..13)
+	for _, pos := range []int{2, 8, 13} {
+		sel, text, lk, ok := d.LinkSpanAt(pos)
+		if !ok || sel.Start != 2 || sel.End != 13 || text != "Agent 流水线设计" || lk == nil || lk.URL != "./agent.md" {
+			t.Fatalf("pos=%d LinkSpanAt 异常：ok=%v sel=%+v text=%q lk=%+v", pos, ok, sel, text, lk)
+		}
+	}
+	if _, _, _, ok := d.LinkSpanAt(0); ok {
+		t.Fatal("普通文字处不应命中链接")
+	}
+	// 脚注引用不算普通链接。
+	fnPos := len([]rune("见 Agent 流水线设计 与 Control，尾注"))
+	if _, _, _, ok := d.LinkSpanAt(fnPos); ok {
+		t.Fatal("脚注引用不应被 LinkSpanAt 视为普通链接")
+	}
+}

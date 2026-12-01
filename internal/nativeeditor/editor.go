@@ -63,8 +63,12 @@ type Editor struct {
 	revealY        float32 // 上一次定位得到的纵向滚动
 	readOnly       bool    // 阅读模式：只能选择、复制、查找和点击链接
 	openLink       func(url string)
-	hand           bool // 指针下是可点击内容，显示小手
-	pressHot       hot  // 按下时指针下的可点击内容，松开时仍在其上且没有拖选才触发
+	hand           bool   // 指针下是可点击内容，显示小手
+	hoverLink      string // 指针当前悬停的链接地址，空串表示未悬停
+	hoverLinkBlock int    // 指针当前悬停的链接所在块下标，-1 表示未悬停
+	hoverLinkStart int    // 指针当前悬停的链接文档起点，-1 表示未悬停
+	hoverLinkEnd   int    // 指针当前悬停的链接文档终点，-1 表示未悬停
+	pressHot       hot    // 按下时指针下的可点击内容，松开时仍在其上且没有拖选才触发
 	// 指针最近一次在视口内的位置与修饰键：滚动、重排或切换模式后内容在指针下变了，按它重算指针形状。
 	hoverX, hoverY float32
 	hoverMods      ui.Modifiers
@@ -87,17 +91,20 @@ type Editor struct {
 // New 用 Markdown 创建一个编辑器。
 func New(markdown string) *Editor {
 	return &Editor{
-		doc:         richtext.Parse(markdown),
-		collapsed:   map[int]bool{},
-		fontSize:    15,
-		cache:       newShapeCache(),
-		images:      map[string]*Picture{},
-		fetched:     map[string]struct{}{},
-		remoteBytes: map[string]int{},
-		failedAt:    map[string]time.Time{},
-		imgCh:       make(chan imageResult, 8),
-		client:      &http.Client{Timeout: 8 * time.Second},
-		wordMod:     wordModifier(),
+		doc:            richtext.Parse(markdown),
+		collapsed:      map[int]bool{},
+		fontSize:       15,
+		hoverLinkBlock: -1,
+		hoverLinkStart: -1,
+		hoverLinkEnd:   -1,
+		cache:          newShapeCache(),
+		images:         map[string]*Picture{},
+		fetched:        map[string]struct{}{},
+		remoteBytes:    map[string]int{},
+		failedAt:       map[string]time.Time{},
+		imgCh:          make(chan imageResult, 8),
+		client:         &http.Client{Timeout: 8 * time.Second},
+		wordMod:        wordModifier(),
 	}
 }
 
@@ -325,6 +332,89 @@ func (e *Editor) InsertLink(label, url string) {
 	e.hasGoalX = false
 	e.dirty = true
 	e.reveal = true
+}
+
+// LinkInfo 描述光标所在链接的内容、范围与在编辑区视口内的定位点。
+type LinkInfo struct {
+	Label      string
+	URL        string
+	Start, End int
+	X, Y       float32
+	LineH      float32
+	ViewW      float32
+	ViewH      float32
+}
+
+// ActiveLink 返回折叠光标所在链接的信息与视口定位点，供浮动链接栏与编辑回填使用。
+func (e *Editor) ActiveLink() (LinkInfo, bool) {
+	if e.sourceMode || e.anchor != e.focus || e.dragging || e.compose != "" || e.width <= 0 {
+		return LinkInfo{}, false
+	}
+	sel, label, lk, ok := e.doc.LinkSpanAt(e.focus)
+	if !ok || lk == nil || !safeURL(lk.URL, false) {
+		return LinkInfo{}, false
+	}
+	x, y, lineH := e.PointForOffset(sel.Start)
+	x -= e.scroll.X
+	y -= e.scroll.Y
+	if y+lineH < 0 || y > e.viewH {
+		return LinkInfo{}, false
+	}
+	return LinkInfo{
+		Label: label,
+		URL:   lk.URL,
+		Start: sel.Start,
+		End:   sel.End,
+		X:     x,
+		Y:     y,
+		LineH: lineH,
+		ViewW: e.width,
+		ViewH: e.viewH,
+	}, true
+}
+
+// UpdateLink 原子更新指定范围的链接文字与目标地址。
+func (e *Editor) UpdateLink(start, end int, label, url string) {
+	if e.readOnly {
+		return
+	}
+	url = strings.TrimSpace(url)
+	if !safeURL(url, false) {
+		return
+	}
+	if strings.TrimSpace(label) == "" {
+		label = url
+	}
+	sel := e.doc.InsertLinkSelection(richtext.Selection{Start: start, End: end}, label, url)
+	e.anchor, e.focus = sel.Start, sel.End
+	e.hasGoalX = false
+	e.dirty = true
+	e.reveal = true
+}
+
+// RemoveLink 取消指定范围的链接，保留原文字。
+func (e *Editor) RemoveLink(start, end int) {
+	if e.readOnly {
+		return
+	}
+	rev := e.doc.Revision()
+	e.doc.SetLink(richtext.Selection{Start: start, End: end}, nil)
+	if e.doc.Revision() != rev {
+		e.dirty = true
+	}
+}
+
+// SelectedText 返回当前选区的纯文本，未选中时返回空串。
+func (e *Editor) SelectedText() string {
+	sel := e.selection()
+	if sel.Start == sel.End {
+		return ""
+	}
+	rs := []rune(e.doc.Text())
+	if sel.Start < 0 || sel.End > len(rs) || sel.Start >= sel.End {
+		return ""
+	}
+	return string(rs[sel.Start:sel.End])
 }
 
 // InsertImage 在光标处插入独立图片块。

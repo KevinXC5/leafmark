@@ -322,7 +322,7 @@ func TestPointerShapeFollowsHotContent(t *testing.T) {
 }
 
 func TestLinkOpensByModeAndModifier(t *testing.T) {
-	ed, tt := newTest(t, "正文 [链接](https://example.com/a) 和 [邮件](mailto:a@example.com) 和 [本地](notes/a.md) 和 [电话](tel:10086)")
+	ed, tt := newTest(t, "正文 [链接](https://example.com/a) 和 [邮件](mailto:a@example.com) 和 [本地](notes/a.md) 和 [锚点](#节) 和 [电话](tel:10086)\n\n## 节\n")
 	var opened []string
 	ed.SetOpenLink(func(url string) { opened = append(opened, url) })
 	tt.Frame()
@@ -342,33 +342,97 @@ func TestLinkOpensByModeAndModifier(t *testing.T) {
 		t.Fatalf("Mod+单击应打开链接：%v", opened)
 	}
 	ed.SetReadOnly(true)
-	mx, my := at("邮件")
-	tt.Advance(time.Second)
-	tt.ClickAt(mx, my)
-	if len(opened) != 2 || opened[1] != "mailto:a@example.com" {
-		t.Fatalf("阅读模式单击应打开链接：%v", opened)
+	for _, tc := range []struct {
+		needle string
+		want   string
+	}{
+		{"邮件", "mailto:a@example.com"},
+		{"本地", "notes/a.md"},
+		{"锚点", "#节"},
+	} {
+		x, y := at(tc.needle)
+		tt.Advance(time.Second)
+		tt.ClickAt(x, y)
+		if opened[len(opened)-1] != tc.want {
+			t.Fatalf("阅读模式单击 %s 应打开 %q：%v", tc.needle, tc.want, opened)
+		}
 	}
-	for _, needle := range []string{"本地", "电话", "正文"} {
+	for _, needle := range []string{"电话", "正文"} {
 		x, y := at(needle)
 		tt.Advance(time.Second)
 		tt.ClickAt(x, y)
 	}
-	if len(opened) != 2 {
-		t.Fatalf("只应打开 http、https、mailto：%v", opened)
+	if len(opened) != 4 {
+		t.Fatalf("不应打开 tel 或普通正文：%v", opened)
 	}
 	// 从链接上拖出选区不算单击。
 	tt.Press(lx, ly)
 	tt.Move(lx+80, ly)
 	tt.Release(lx+80, ly)
-	if a, b := ed.Selection(); len(opened) != 2 || a == b {
+	if a, b := ed.Selection(); len(opened) != 4 || a == b {
 		t.Fatalf("拖选不应打开链接：opened=%v sel=%d,%d", opened, a, b)
 	}
-	// 没有设置回调时交给界面库打开。
+	// 没有设置回调时，外链交给界面库打开，页内锚点直接跳转且不交给系统。
 	ed.SetOpenLink(nil)
 	tt.Advance(time.Second)
 	tt.ClickAt(lx, ly)
 	if got := tt.OpenedURLs(); len(got) != 1 || got[0] != "https://example.com/a" {
-		t.Fatalf("默认应由界面库打开：%v", got)
+		t.Fatalf("默认外链应由界面库打开：%v", got)
+	}
+	ax, ay := at("锚点")
+	tt.Advance(time.Second)
+	tt.ClickAt(ax, ay)
+	if got := tt.OpenedURLs(); len(got) != 1 {
+		t.Fatalf("页内锚点不应交给系统打开：%v", got)
+	}
+	if pos, _ := ed.Selection(); pos != offsetOf(t, ed, "\n节")+1 {
+		t.Fatalf("点击页内锚点应跳到对应标题：pos=%d", pos)
+	}
+}
+
+func TestLinkActiveUpdateRemoveAndHover(t *testing.T) {
+	ed, tt := newTest(t, "上报见 [Agent 流水线设计](./agent.md)。\n\n## Control 控制面设计\n")
+	tt.Frame()
+	inside := offsetOf(t, ed, "设计")
+	ed.SetSelection(inside, inside)
+	tt.Frame()
+	info, ok := ed.ActiveLink()
+	if !ok || info.Label != "Agent 流水线设计" || info.URL != "./agent.md" {
+		t.Fatalf("ActiveLink 不符：ok=%v %+v", ok, info)
+	}
+	// 选区非空时 ActiveLink 隐藏，避免与格式工具栏重叠。
+	ed.SetSelection(info.Start, info.End)
+	if _, ok := ed.ActiveLink(); ok {
+		t.Fatal("非空选区时不应返回 ActiveLink")
+	}
+	if got := ed.SelectedText(); got != "Agent 流水线设计" {
+		t.Fatalf("SelectedText = %q", got)
+	}
+	// 编辑模式下悬停链接应记录悬停状态供下划线加深。
+	lx, ly, lh := ed.PointForOffset(info.Start)
+	if !ed.updatePointer(lx+4, ly+lh/2, 0) || ed.hoverLink != "./agent.md" {
+		t.Fatalf("悬停链接应更新 hoverLink：link=%q block=%d", ed.hoverLink, ed.hoverLinkBlock)
+	}
+	// 更新链接文字（含空格）与地址，并支持一步撤销。
+	ed.UpdateLink(info.Start, info.End, "Agent 流水线 v2", "./agent-v2.md")
+	if !strings.Contains(ed.Markdown(), "[Agent 流水线 v2](./agent-v2.md)") {
+		t.Fatalf("UpdateLink 后 Markdown = %q", ed.Markdown())
+	}
+	ed.Undo()
+	if !strings.Contains(ed.Markdown(), "[Agent 流水线设计](./agent.md)") {
+		t.Fatalf("撤销 UpdateLink 后 Markdown = %q", ed.Markdown())
+	}
+	// 取消链接保留原文字。
+	ed.RemoveLink(info.Start, info.End)
+	if strings.Contains(ed.Markdown(), "./agent.md") || !strings.Contains(ed.Text(), "Agent 流水线设计") {
+		t.Fatalf("RemoveLink 后应保留文字并移除地址：%q", ed.Markdown())
+	}
+	// JumpToHeading 支持原文、slug 和 URL 编码锚点。
+	if !ed.JumpToHeading("control-控制面设计") {
+		t.Fatal("JumpToHeading 应匹配 slug")
+	}
+	if pos, _ := ed.Selection(); pos != offsetOf(t, ed, "Control 控制面设计") {
+		t.Fatalf("跳转后光标 = %d", pos)
 	}
 }
 

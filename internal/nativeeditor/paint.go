@@ -39,6 +39,12 @@ func (e *Editor) paint(p *ui.Painter, r ui.Rect, theme *ui.Theme, now time.Time)
 	for i := firstB; i < endB; i++ {
 		e.paintBlock(p, r, blocks[i], top, bottom, clip, theme)
 	}
+	activeLinkStart, activeLinkEnd := -1, -1
+	if !e.sourceMode && e.anchor == e.focus && e.compose == "" {
+		if lsel, _, lk, ok := e.doc.LinkSpanAt(e.focus); ok && lk != nil && safeURL(lk.URL, false) {
+			activeLinkStart, activeLinkEnd = lsel.Start, lsel.End
+		}
+	}
 	for i := firstB; i < endB; i++ {
 		b := blocks[i]
 		if len(b.lines) == 0 {
@@ -56,7 +62,7 @@ func (e *Editor) paint(p *ui.Painter, r ui.Rect, theme *ui.Theme, now time.Time)
 					break
 				}
 				e.paintSelection(p, r, b, ln, sel, theme)
-				e.paintLine(p, r, b, ln, theme)
+				e.paintLine(p, r, b, ln, theme, activeLinkStart, activeLinkEnd)
 			}
 			continue
 		}
@@ -66,7 +72,7 @@ func (e *Editor) paint(p *ui.Painter, r ui.Rect, theme *ui.Theme, now time.Time)
 				continue
 			}
 			e.paintSelection(p, r, b, ln, sel, theme)
-			e.paintLine(p, r, b, ln, theme)
+			e.paintLine(p, r, b, ln, theme, activeLinkStart, activeLinkEnd)
 		}
 	}
 	if e.focusMode {
@@ -301,7 +307,7 @@ func (e *Editor) paintTableGrid(p *ui.Painter, x, y float32, b blockBox, top, bo
 	}
 }
 
-func (e *Editor) paintLine(p *ui.Painter, r ui.Rect, b blockBox, ln line, theme *ui.Theme) {
+func (e *Editor) paintLine(p *ui.Painter, r ui.Rect, b blockBox, ln line, theme *ui.Theme, activeLinkStart, activeLinkEnd int) {
 	baseX := r.X + b.x
 	baseY := r.Y + ln.y + ln.ascent
 	if len(ln.glyphs) == 0 {
@@ -363,9 +369,19 @@ func (e *Editor) paintLine(p *ui.Painter, r ui.Rect, b blockBox, ln line, theme 
 			p.Fill(ui.Rect{X: baseX + start, Y: baseY - ln.ascent*.35, W: end - start, H: 1}, theme.Text, 0)
 		}
 		if span.linkSafe {
-			p.Fill(ui.Rect{X: baseX + start, Y: baseY + 2, W: end - start, H: 1}, theme.Accent, 0)
+			// 下划线放在基线下方偏低处并限制在行盒内，避开中文下沿与英文下伸部；默认柔和半透明，悬停或光标落入时加深。
+			underY := baseY + min(float32(3.5), max(float32(2), ln.height-ln.ascent-1.5))
+			underColor := theme.Accent.Alpha(.38)
+			spanStart := ln.origin + span.glyphs[0].Cluster
+			active := activeLinkStart >= 0 && spanStart >= activeLinkStart && spanStart < activeLinkEnd
+			hovered := e.hovered && e.hoverLinkStart >= 0 && spanStart >= e.hoverLinkStart && spanStart < e.hoverLinkEnd
+			if active || hovered {
+				underColor = theme.Accent.Alpha(.88)
+			}
+			p.Fill(ui.Rect{X: baseX + start, Y: underY, W: end - start, H: 1}, underColor, 0)
 		} else if span.underline {
-			p.Fill(ui.Rect{X: baseX + start, Y: baseY + 2, W: end - start, H: 1}, ink, 0)
+			underY := baseY + min(float32(3.5), max(float32(2), ln.height-ln.ascent-1.5))
+			p.Fill(ui.Rect{X: baseX + start, Y: underY, W: end - start, H: 1}, ink, 0)
 		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
+	"leafmark/internal/nativeeditor"
 	"leafmark/internal/richtext"
 	"leafmark/internal/workspace"
 )
@@ -676,6 +677,7 @@ func (a *nativeApp) viewEditor(c *ui.Context) {
 			ui.Box(c).Grow(1).FillWidth().MinHeight(0).Children(func() {
 				tab.editor.View(c)
 				a.viewFormatBar(c, tab.editor)
+				a.viewLinkBar(c, tab.editor)
 			})
 		}
 		a.viewStatus(c)
@@ -728,6 +730,60 @@ func (a *nativeApp) viewFormatBar(c *ui.Context, editor documentEditor) {
 				if f, ok := editor.(interface{ Focus() }); ok {
 					f.Focus()
 				}
+			}
+		}
+	})
+}
+
+// linkAnchorer 由真实编辑器实现，报告折叠光标所在链接的信息与视口定位点。
+type linkAnchorer interface {
+	ActiveLink() (nativeeditor.LinkInfo, bool)
+}
+
+// viewLinkBar 在光标落入链接时浮出，展示目标地址并提供打开、编辑与取消链接操作。
+func (a *nativeApp) viewLinkBar(c *ui.Context, editor documentEditor) {
+	if a.promptOpen || a.rawOpen {
+		return
+	}
+	anchor, ok := editor.(linkAnchorer)
+	if !ok {
+		return
+	}
+	info, shown := anchor.ActiveLink()
+	if !shown {
+		return
+	}
+	const barW, barH = 340, 38
+	left := max(8, min(info.X-8, info.ViewW-barW-8))
+	top := info.Y + info.LineH + 6
+	if info.ViewH > 0 && top+barH > info.ViewH-8 {
+		top = max(6, info.Y-barH-6)
+	}
+	bg, shadow := c.Theme().Background, ui.Hex("#7052392e")
+	if c.Theme().Dark {
+		bg, shadow = ui.Hex("#35322f"), ui.Hex("#00000066")
+	}
+	bar := ui.Row(c).Absolute().Left(left).Top(top).Padding(4, 8).Gap(4).AlignItems(ui.Center).Radius(9).Background(bg).Shadow(0, 4, 16, 0, shadow).Label("链接工具栏")
+	bar.Children(func() {
+		urlBtn := ui.ButtonBase(c).Height(28).MaxWidth(220).Padding(0, 6).Radius(7).Label("打开链接：" + info.URL).TextColor(c.Theme().Accent).Cursor(ui.CursorPointer)
+		if urlBtn.Hovered() {
+			urlBtn.Background(c.Theme().Surface)
+		}
+		urlBtn.Children(func() {
+			ui.Text(c, info.URL).FontSize(scaled(c, 12)).SingleLine().MinWidth(0)
+		})
+		if urlBtn.Clicked() {
+			a.openLink(info.URL)
+		}
+		if nativeIconButton(c, "external-link", "打开链接").Size(28, 28).Clicked() {
+			a.openLink(info.URL)
+		}
+		if !a.reading {
+			if nativeIconButton(c, "square-pen", "编辑链接").Size(28, 28).Clicked() {
+				a.editLink(info)
+			}
+			if nativeIconButton(c, "unlink", "取消链接").Size(28, 28).Clicked() {
+				a.removeLink(info.Start, info.End)
 			}
 		}
 	})
@@ -884,6 +940,8 @@ var nativeIcons = map[string]*ui.SVG{
 	"list":               ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h.01"/><path d="M3 12h.01"/><path d="M3 19h.01"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/></svg>`)),
 	"list-checks":        ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 5h8"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/></svg>`)),
 	"link":               ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`)),
+	"external-link":      ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>`)),
+	"unlink":             ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m18.84 12.25 1.72-1.71h-.02a5.004 5.004 0 0 0-.12-7.07 5.006 5.006 0 0 0-6.95 0l-1.72 1.71"/><path d="m5.17 11.75-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71-1.71"/><line x1="8" x2="8" y1="2" y2="5"/><line x1="2" x2="5" y1="8" y2="8"/><line x1="16" x2="16" y1="19" y2="22"/><line x1="19" x2="22" y1="16" y2="16"/></svg>`)),
 	"image":              ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>`)),
 	"undo":               ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>`)),
 	"redo":               ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7"/></svg>`)),

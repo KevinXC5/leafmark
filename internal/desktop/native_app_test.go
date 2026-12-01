@@ -844,3 +844,197 @@ func TestNextFrameDelayIdlesAndWakesOnEdits(t *testing.T) {
 		t.Fatalf("关闭自动保存且空闲时应回落 %v，得到 %v", externalInterval, got)
 	}
 }
+
+type richLinkStubEditor struct {
+	linkStubEditor
+	active     nativeeditor.LinkInfo
+	hasActive  bool
+	selected   string
+	updated    []struct{ start, end int; label, url string }
+	removed    [][2]int
+	jumped     []string
+	jumpResult bool
+}
+
+func (e *richLinkStubEditor) ActiveLink() (nativeeditor.LinkInfo, bool) { return e.active, e.hasActive }
+func (e *richLinkStubEditor) SelectedText() string                      { return e.selected }
+func (e *richLinkStubEditor) UpdateLink(start, end int, label, url string) {
+	e.updated = append(e.updated, struct{ start, end int; label, url string }{start, end, label, url})
+}
+func (e *richLinkStubEditor) RemoveLink(start, end int) {
+	e.removed = append(e.removed, [2]int{start, end})
+}
+func (e *richLinkStubEditor) JumpToHeading(fragment string) bool {
+	e.jumped = append(e.jumped, fragment)
+	return e.jumpResult
+}
+
+func TestLinkBarModalAndAnchorOpen(t *testing.T) {
+	app, dir := newTestApp(t)
+	docPath := filepath.Join(dir, "main.md")
+	if err := os.WriteFile(docPath, []byte("# 主文\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := app.files.store.Load(docPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ed := &richLinkStubEditor{
+		active: nativeeditor.LinkInfo{
+			Label: "Agent 流水线设计",
+			URL:   "./agent.md",
+			Start: 2,
+			End:   13,
+			X:     40,
+			Y:     80,
+			LineH: 22,
+			ViewW: 800,
+			ViewH: 600,
+		},
+		hasActive:  true,
+		jumpResult: true,
+	}
+	app.tabs = []*nativeTab{{id: doc.ID, editor: ed}}
+	app.current = 0
+
+	// 1. 光标在链接内触发 askLink 时应自动回填当前链接并进入编辑模式（保留空格）。
+	app.askLink()
+	if !app.promptOpen || !app.linkEdit || app.linkLabel != "Agent 流水线设计" || app.linkURL != "./agent.md" {
+		t.Fatalf("askLink 未正确回填当前链接：open=%v edit=%v label=%q url=%q", app.promptOpen, app.linkEdit, app.linkLabel, app.linkURL)
+	}
+	app.linkLabel = "Agent 流水线设计 v2"
+	app.linkURL = "./agent-v2.md"
+	if !app.submitLinkPrompt() {
+		t.Fatal("submitLinkPrompt 应成功提交")
+	}
+	if len(ed.updated) != 1 || ed.updated[0].label != "Agent 流水线设计 v2" || ed.updated[0].url != "./agent-v2.md" {
+		t.Fatalf("UpdateLink 调用异常：%+v", ed.updated)
+	}
+
+	// 2. 选中普通文字时触发 askLink 应回填选区文字。
+	ed.hasActive = false
+	ed.selected = "Control 控制面设计"
+	app.askLink()
+	if app.linkEdit || app.linkLabel != "Control 控制面设计" || app.linkURL != "" {
+		t.Fatalf("选区触发 askLink 状态异常：edit=%v label=%q url=%q", app.linkEdit, app.linkLabel, app.linkURL)
+	}
+	app.promptOpen = false
+
+	// 3. 页内锚点跳转与缺失相对文档提示。
+	app.openLink("#控制面设计")
+	if len(ed.jumped) != 1 || ed.jumped[0] != "控制面设计" {
+		t.Fatalf("页内锚点未调用 JumpToHeading：%v", ed.jumped)
+	}
+	app.notice = ""
+	app.openLink("./missing.md")
+	if app.notice == "" {
+		t.Fatal("指向不存在的相对文档时应给出提示")
+	}
+
+	// 4. 链接浮动栏在光标落入链接时展示地址与操作按钮。
+	ed.hasActive = true
+	view := ui.NewTester(app.View, 1100, 760)
+	view.Frame()
+	if !view.HasText("./agent.md") {
+		t.Fatal("链接浮动栏未展示目标地址")
+	}
+	if err := view.Click("取消链接"); err != nil {
+		t.Fatalf("点击取消链接失败：%v", err)
+	}
+	if len(ed.removed) != 1 || ed.removed[0] != [2]int{2, 13} {
+		t.Fatalf("取消链接未调用 RemoveLink：%v", ed.removed)
+	}
+}
+
+func TestLinkPromptRejectsUnsafeURLAndKeepsInitialFocus(t *testing.T) {
+	app, _ := newTestApp(t)
+	ed := &richLinkStubEditor{}
+	doc := app.files.New()
+	app.tabs = []*nativeTab{{id: doc.ID, editor: ed}}
+	app.current = 0
+
+	// 空选区打开链接弹窗时，初始焦点应在显示文字框，且输入文字后不翻转。
+	app.askLink()
+	if app.linkFocusURL {
+		t.Fatal("空选区打开链接弹窗时应先聚焦显示文字")
+	}
+	app.linkLabel = "a"
+	if app.linkFocusURL {
+		t.Fatal("编辑显示文字不应动态翻转初始焦点标记")
+	}
+
+	for _, bad := range []string{
+		"",
+		"javascript:alert(1)",
+		"file:///etc/passwd",
+		"//evil.example/path",
+		"#",
+		"foo\\bar.md",
+	} {
+		app.notice = ""
+		app.linkURL = bad
+		if app.submitLinkPrompt() {
+			t.Fatalf("非法链接地址 %q 应被 submitLinkPrompt 拒绝", bad)
+		}
+		if app.notice == "" {
+			t.Fatalf("拒绝非法链接地址 %q 时应给出提示", bad)
+		}
+	}
+	if len(ed.links) != 0 || len(ed.updated) != 0 {
+		t.Fatalf("非法地址不应写入编辑器：links=%+v updated=%+v", ed.links, ed.updated)
+	}
+}
+
+func TestRelativeMarkdownLinkBlocksWorkspaceEscape(t *testing.T) {
+	parent := t.TempDir()
+	wsDir := filepath.Join(parent, "ws")
+	if err := os.MkdirAll(wsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	outsidePath := filepath.Join(parent, "secret.md")
+	if err := os.WriteFile(outsidePath, []byte("# 外部机密\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	insidePath := filepath.Join(wsDir, "note.md")
+	if err := os.WriteFile(insidePath, []byte("# 笔记\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	symlinkPath := filepath.Join(wsDir, "link.md")
+	if err := os.Symlink(outsidePath, symlinkPath); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("LEAFMARK_NATIVE_DATA_DIR", filepath.Join(parent, "native"))
+	backend, err := workspace.NewAt(wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backend.SelectFolder(wsDir); err != nil {
+		t.Fatal(err)
+	}
+	files := &Files{store: documents.NewStore("欢迎.md", welcome), workspace: &Workspace{}}
+	files.workspace.once.Do(func() { files.workspace.store = backend })
+	app := newNativeApp(files, files.workspace, NewAssets(files), &Updates{})
+	t.Cleanup(app.writes.Wait)
+	useStubEditors(t)
+
+	doc, err := app.files.store.Load(insidePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.adopt(doc, doc.Content)
+
+	// 1. ../ 逃逸出工作区应被拦截。
+	app.notice = ""
+	app.openLink("../secret.md")
+	if app.notice == "" || len(app.tabs) != 1 {
+		t.Fatalf("相对路径逃逸工作区未被拦截：notice=%q tabs=%d", app.notice, len(app.tabs))
+	}
+
+	// 2. 工作区内指向工作区外的符号链接同样应被拦截。
+	app.notice = ""
+	app.openLink("./link.md")
+	if app.notice == "" || len(app.tabs) != 1 {
+		t.Fatalf("符号链接逃逸工作区未被拦截：notice=%q tabs=%d", app.notice, len(app.tabs))
+	}
+}

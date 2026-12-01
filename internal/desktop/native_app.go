@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"io"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -165,6 +167,14 @@ type nativeApp struct {
 	promptTitle string
 	promptHint  string
 	promptOK    func(string)
+
+	// 链接插入/编辑弹窗的独立字段，避免链接文字含空格时被误拆分。
+	linkLabel    string
+	linkURL      string
+	linkEdit     bool
+	linkFocusURL bool
+	linkStart    int
+	linkEnd      int
 
 	notice string
 
@@ -365,17 +375,7 @@ func (a *nativeApp) replaceEditor(id, markdown string) {
 
 func (a *nativeApp) connectEditor(editor documentEditor) {
 	if links, ok := editor.(interface{ SetOpenLink(func(string)) }); ok {
-		links.SetOpenLink(func(url string) {
-			if err := validateExternalURL(url); err != nil {
-				a.notice = err.Error()
-				return
-			}
-			go func() {
-				if err := mygo.Shell.OpenExternal(url); err != nil {
-					a.update(func() { a.notice = err.Error() })
-				}
-			}()
-		})
+		links.SetOpenLink(func(raw string) { a.openLink(raw) })
 	}
 	if raw, ok := editor.(rawEditor); ok {
 		raw.SetEditRaw(func(index int, source string) { a.editRaw(raw, index, source) })
@@ -729,21 +729,313 @@ func (a *nativeApp) askLink() {
 	if tab == nil || tab.editor == nil {
 		return
 	}
+	a.linkLabel, a.linkURL, a.linkEdit, a.linkFocusURL, a.linkStart, a.linkEnd = "", "", false, false, 0, 0
+	if al, ok := tab.editor.(interface{ ActiveLink() (nativeeditor.LinkInfo, bool) }); ok {
+		if info, hit := al.ActiveLink(); hit {
+			a.editLink(info)
+			return
+		}
+	}
+	if st, ok := tab.editor.(interface{ SelectedText() string }); ok {
+		a.linkLabel = strings.TrimSpace(st.SelectedText())
+	}
+	a.linkFocusURL = a.linkLabel != ""
 	a.promptKind, a.promptTitle, a.promptHint = "link", "", ""
 	a.promptText = ""
+	a.promptOK = nil
 	a.promptOpen = true
-	editor := tab.editor
-	a.promptOK = func(raw string) {
-		if a.reading {
-			return
-		}
-		label, url, ok := splitLink(raw)
-		if !ok {
-			a.notice = "请输入链接文字和地址，用空格分开"
-			return
-		}
-		editor.InsertLink(label, url)
+}
+
+func (a *nativeApp) editLink(info nativeeditor.LinkInfo) {
+	if a.reading {
+		return
 	}
+	a.linkLabel = info.Label
+	a.linkURL = info.URL
+	a.linkEdit = true
+	a.linkFocusURL = a.linkLabel != ""
+	a.linkStart = info.Start
+	a.linkEnd = info.End
+	a.promptKind, a.promptTitle, a.promptHint = "link", "", ""
+	a.promptText = ""
+	a.promptOK = nil
+	a.promptOpen = true
+}
+
+func validateLinkTarget(raw string) error {
+	target := strings.TrimSpace(raw)
+	if target == "" {
+		return errors.New("请输入链接地址")
+	}
+	if strings.ContainsAny(target, "\n\r\t\\") {
+		return errors.New("链接地址不能包含换行、制表符或反斜杠")
+	}
+	for _, r := range target {
+		if r < 0x20 || r == 0x7f {
+			return errors.New("链接地址不能包含控制字符")
+		}
+	}
+	if strings.HasPrefix(target, "#") {
+		if len(strings.TrimSpace(strings.TrimPrefix(target, "#"))) == 0 {
+			return errors.New("请输入有效的标题锚点")
+		}
+		return nil
+	}
+	if strings.HasPrefix(target, "//") {
+		return errors.New("仅允许 http、https、mailto、tel、#锚点 或本地 Markdown 链接")
+	}
+	if scheme, _, hasColon := strings.Cut(target, ":"); hasColon && !strings.ContainsAny(scheme, "/?#") {
+		return validateExternalURL(target)
+	}
+	return nil
+}
+
+func (a *nativeApp) submitLinkPrompt() bool {
+	if a.reading {
+		return true
+	}
+	tab := a.active()
+	if tab == nil || tab.editor == nil {
+		return true
+	}
+	target := strings.TrimSpace(a.linkURL)
+	label := strings.TrimSpace(a.linkLabel)
+	if err := validateLinkTarget(target); err != nil {
+		a.notice = err.Error()
+		return false
+	}
+	if label == "" {
+		label = target
+	}
+	if a.linkEdit {
+		if upd, ok := tab.editor.(interface{ UpdateLink(start, end int, label, url string) }); ok {
+			upd.UpdateLink(a.linkStart, a.linkEnd, label, target)
+		} else {
+			tab.editor.InsertLink(label, target)
+		}
+	} else {
+		tab.editor.InsertLink(label, target)
+	}
+	if f, ok := tab.editor.(interface{ Focus() }); ok {
+		f.Focus()
+	}
+	return true
+}
+
+func (a *nativeApp) removeLink(start, end int) {
+	if a.reading {
+		return
+	}
+	tab := a.active()
+	if tab == nil || tab.editor == nil {
+		return
+	}
+	if rm, ok := tab.editor.(interface{ RemoveLink(start, end int) }); ok {
+		rm.RemoveLink(start, end)
+		a.syncEditor(tab)
+		a.refreshTitle()
+		if f, ok := tab.editor.(interface{ Focus() }); ok {
+			f.Focus()
+		}
+	}
+}
+
+func (a *nativeApp) openLink(raw string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		a.notice = "链接无效"
+		return
+	}
+	if strings.HasPrefix(raw, "#") {
+		a.jumpActiveHeading(strings.TrimPrefix(raw, "#"))
+		return
+	}
+	if strings.HasPrefix(raw, "//") {
+		a.notice = "仅允许 http、https、mailto、tel 或本地 Markdown 链接"
+		return
+	}
+	if scheme, _, hasColon := strings.Cut(raw, ":"); hasColon && !strings.ContainsAny(scheme, "/?#") {
+		if err := validateExternalURL(raw); err != nil {
+			a.notice = err.Error()
+			return
+		}
+		go func() {
+			if err := mygo.Shell.OpenExternal(raw); err != nil {
+				a.update(func() { a.notice = err.Error() })
+			}
+		}()
+		return
+	}
+	a.openRelativeMarkdownLink(raw)
+}
+
+func (a *nativeApp) jumpActiveHeading(fragment string) {
+	tab := a.active()
+	if tab == nil || tab.editor == nil {
+		return
+	}
+	if jumper, ok := tab.editor.(interface{ JumpToHeading(string) bool }); ok {
+		if jumper.JumpToHeading(fragment) {
+			if f, ok := tab.editor.(interface{ Focus() }); ok {
+				f.Focus()
+			}
+			return
+		}
+	}
+	a.notice = "未找到对应标题：" + fragment
+}
+
+func pathWithinDir(root, target string) (string, bool) {
+	if root == "" || target == "" {
+		return "", false
+	}
+	rel, err := filepath.Rel(root, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", false
+	}
+	return rel, true
+}
+
+func resolveCanonicalPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return filepath.Clean(path)
+}
+
+func readBoundedLocalMarkdown(path string) ([]byte, error) {
+	const maxLocalMarkdownBytes = 16 << 20
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxLocalMarkdownBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxLocalMarkdownBytes {
+		return nil, errors.New("验证版本支持最大 16 MB 的文档")
+	}
+	return raw, nil
+}
+
+func (a *nativeApp) openRelativeMarkdownLink(raw string) {
+	pathPart, fragment, _ := strings.Cut(raw, "#")
+	if unescaped, err := url.PathUnescape(pathPart); err == nil {
+		pathPart = unescaped
+	}
+	pathPart = strings.TrimSpace(pathPart)
+	if pathPart == "" || strings.ContainsAny(pathPart, "\x00\n\r\t\\") || filepath.IsAbs(pathPart) {
+		a.notice = "不支持的本地链接：" + raw
+		return
+	}
+	var baseDir string
+	if tab := a.active(); tab != nil {
+		if doc, ok := a.document(tab.id); ok && doc.Path != "" {
+			baseDir = filepath.Dir(doc.Path)
+		}
+	}
+	var wsRoot string
+	if a.workspace != nil {
+		if state, err := a.workspace.Current(); err == nil && state.Workspace != nil {
+			wsRoot = resolveCanonicalPath(state.Workspace.Path)
+		}
+	}
+	if baseDir == "" {
+		baseDir = wsRoot
+	} else {
+		baseDir = resolveCanonicalPath(baseDir)
+	}
+	if baseDir == "" {
+		a.notice = "请先保存文档或打开工作区后再跳转相对链接"
+		return
+	}
+	// 无扩展名时优先尝试补全 .md。
+	cands := []string{filepath.Clean(filepath.Join(baseDir, filepath.FromSlash(pathPart)))}
+	if ext := strings.ToLower(filepath.Ext(pathPart)); ext == "" {
+		cands = append([]string{cands[0] + ".md"}, cands...)
+	}
+	var target string
+	for _, cand := range cands {
+		info, err := os.Stat(cand)
+		if err == nil && !info.IsDir() {
+			target = resolveCanonicalPath(cand)
+			break
+		}
+	}
+	if target == "" {
+		a.notice = "找不到链接指向的文档：" + pathPart
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(target))
+	if ext != ".md" && ext != ".markdown" {
+		a.notice = "仅支持打开 Markdown 文档链接：" + pathPart
+		return
+	}
+	// 当前文档位于工作区内时，禁止通过相对路径或符号链接逃逸出工作区授权边界。
+	if wsRoot != "" {
+		if rel, ok := pathWithinDir(wsRoot, target); ok {
+			a.openWorkspaceWithAnchor(filepath.ToSlash(rel), fragment)
+			return
+		}
+		if _, inWorkspace := pathWithinDir(wsRoot, baseDir); inWorkspace {
+			a.notice = "仅允许打开当前工作区内的相对 Markdown 链接"
+			return
+		}
+	}
+	a.openLocalFileWithAnchor(target, fragment)
+}
+
+func (a *nativeApp) openWorkspaceWithAnchor(relative, fragment string) {
+	a.syncEditor(a.active())
+	go func() {
+		doc, err := a.workspace.OpenDocument(relative)
+		a.update(func() {
+			if err != nil {
+				a.notice = err.Error()
+				return
+			}
+			loaded, loadErr := a.files.store.LoadSnapshot(doc.Path, doc.Raw)
+			if loadErr != nil {
+				a.notice = loadErr.Error()
+				return
+			}
+			a.adopt(loaded, loaded.Content)
+			if fragment != "" {
+				a.jumpActiveHeading(fragment)
+			}
+		})
+	}()
+}
+
+func (a *nativeApp) openLocalFileWithAnchor(path, fragment string) {
+	a.syncEditor(a.active())
+	resolved := resolveCanonicalPath(path)
+	go func() {
+		raw, err := readBoundedLocalMarkdown(resolved)
+		a.update(func() {
+			if err != nil {
+				a.notice = err.Error()
+				return
+			}
+			loaded, loadErr := a.files.store.LoadSnapshot(resolved, raw)
+			if loadErr != nil {
+				a.notice = loadErr.Error()
+				return
+			}
+			a.adopt(loaded, loaded.Content)
+			if fragment != "" {
+				a.jumpActiveHeading(fragment)
+			}
+		})
+	}()
 }
 
 func splitLink(raw string) (label, url string, ok bool) {

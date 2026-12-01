@@ -232,6 +232,72 @@ func (d *Document) LinkAt(at int) *Link {
 	return cloneLink(runs[sp.run].Link)
 }
 
+// LinkSpanAt 返回光标所在连续普通链接的范围、可见文字与目标；脚注或非链接位置返回 ok=false。
+func (d *Document) LinkSpanAt(at int) (Selection, string, *Link, bool) {
+	if len(d.index) == 0 {
+		return Selection{}, "", nil, false
+	}
+	probe := -1
+	if at >= 0 && at < len(d.index) {
+		if d.plainLinkAt(at) != nil {
+			probe = at
+		}
+	}
+	if probe < 0 && at > 0 && at <= len(d.index) {
+		if d.plainLinkAt(at-1) != nil {
+			if at >= len(d.index) || d.index[at].block == d.index[at-1].block {
+				probe = at - 1
+			}
+		}
+	}
+	if probe < 0 {
+		return Selection{}, "", nil, false
+	}
+	target := d.plainLinkAt(probe)
+	sp := d.index[probe]
+	start, end := probe, probe+1
+	for start > 0 {
+		prev := d.index[start-1]
+		if prev.gap || prev.block != sp.block || prev.cell != sp.cell {
+			break
+		}
+		if !sameLink(d.plainLinkAt(start-1), target) {
+			break
+		}
+		start--
+	}
+	for end < len(d.index) {
+		next := d.index[end]
+		if next.gap || next.block != sp.block || next.cell != sp.cell {
+			break
+		}
+		if !sameLink(d.plainLinkAt(end), target) {
+			break
+		}
+		end++
+	}
+	return Selection{Start: start, End: end}, string(d.text[start:end]), cloneLink(target), true
+}
+
+func (d *Document) plainLinkAt(at int) *Link {
+	if at < 0 || at >= len(d.index) {
+		return nil
+	}
+	sp := d.index[at]
+	if sp.gap || sp.run < 0 {
+		return nil
+	}
+	runs := d.runsAt(sp)
+	if runs == nil || sp.run >= len(runs) {
+		return nil
+	}
+	lk := runs[sp.run].Link
+	if lk == nil || lk.Footnote != "" || lk.URL == "" {
+		return nil
+	}
+	return lk
+}
+
 func (d *Document) runsAt(sp span) []Run {
 	if sp.block < 0 || sp.block >= len(d.blocks) {
 		return nil

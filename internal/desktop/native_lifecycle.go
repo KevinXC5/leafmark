@@ -292,10 +292,49 @@ func (a *nativeApp) handleShortcuts(c *ui.Context) {
 
 func (a *nativeApp) viewPrompt(c *ui.Context) {
 	ui.Modal(c, &a.promptOpen, func() {
-		title, hint := a.promptTitle, a.promptHint
 		if a.promptKind == "link" {
-			title, hint = "插入链接", "文字与地址用空格分开；只填地址时两者相同。"
+			title := "插入链接"
+			if a.linkEdit {
+				title = "编辑链接"
+			}
+			ui.Text(c, title).Bold().FontSize(scaled(c, 18))
+			ui.Text(c, "支持网页地址、相对 Markdown 文档路径或 #标题 锚点。").FontSize(scaled(c, 12)).TextColor(c.Theme().TextMuted)
+			ui.Column(c).FillWidth().Gap(4).Children(func() {
+				ui.Text(c, "显示文字").FontSize(scaled(c, 11)).TextColor(c.Theme().TextMuted)
+				labelInput := ui.TextInput(c, &a.linkLabel).Label("显示文字").Placeholder("链接显示文字（可含空格）").FillWidth().MinWidth(340)
+				if !a.linkFocusURL {
+					labelInput.AutoFocus()
+				}
+			})
+			ui.Column(c).FillWidth().Gap(4).Children(func() {
+				ui.Text(c, "链接地址").FontSize(scaled(c, 11)).TextColor(c.Theme().TextMuted)
+				urlInput := ui.TextInput(c, &a.linkURL).Label("链接地址").Placeholder("https://…、./文档.md 或 #标题").FillWidth().MinWidth(340)
+				if a.linkFocusURL {
+					urlInput.AutoFocus()
+				}
+			})
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				if ui.PrimaryButton(c, "确定").Cursor(ui.CursorPointer).Clicked() || c.Shortcut(0, ui.KeyEnter) {
+					if a.submitLinkPrompt() {
+						a.promptOpen = false
+						a.syncEditor(a.active())
+						a.refreshTitle()
+					}
+				}
+				if ui.Button(c, "取消").Border(0, ui.Transparent).Cursor(ui.CursorPointer).Clicked() {
+					a.promptOpen = false
+				}
+				if a.linkEdit {
+					ui.Spacer(c)
+					if ui.Button(c, "移除链接").Border(0, ui.Transparent).TextColor(c.Theme().TextMuted).Cursor(ui.CursorPointer).Clicked() {
+						a.removeLink(a.linkStart, a.linkEnd)
+						a.promptOpen = false
+					}
+				}
+			})
+			return
 		}
+		title, hint := a.promptTitle, a.promptHint
 		if title == "" {
 			title = "插入"
 		}
