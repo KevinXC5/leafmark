@@ -1,0 +1,6 @@
+kind="classDiagram" direction=2 size=280.00x184.00
+node 动物 x=224.00 y=55.00 w=96.00 h=94.00
+node 猫 x=56.00 y=107.00 w=96.00 h=34.00
+node 鱼 x=224.00 y=159.00 w=96.00 h=34.00
+route 猫->动物 loop=false horiz=true label="是" pts= 104.00,101.90 176.00,55.00
+route 猫->鱼 loop=false horiz=true label="吃" pts= 104.00,112.10 176.00,159.00

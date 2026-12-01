@@ -1,0 +1,4 @@
+kind="erDiagram" direction=0 size=164.00x212.00
+node 读者 x=82.00 y=25.00 w=120.00 h=34.00
+node 借阅 x=82.00 y=159.00 w=148.00 h=90.00
+route 读者->借阅 loop=false horiz=false label="产生" pts= 82.00,42.00 82.00,114.00

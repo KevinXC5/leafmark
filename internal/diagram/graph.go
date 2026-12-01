@@ -91,6 +91,7 @@ type Graph struct {
 	sequence []sequenceEvent
 	tasks    []ganttTask
 	slices   []pieSlice
+	showData bool
 }
 
 // Node 是一个节点。Text 可含换行，未定义文字时等于 ID。
@@ -106,6 +107,8 @@ type Node struct {
 
 	group      int        // 所属子图在 Graph.Subgraphs 中的下标，-1 表示不属于任何子图
 	annotation string     // 类图的 <<interface>> 之类
+	noteTarget string     // 状态图备注所附着的状态
+	noteSide   string     // left / right
 	attrs      []string   // 类图的属性栏
 	methods    []string   // 类图的方法栏
 	rows       [][]string // ER 图的属性行：类型、名称、键、说明

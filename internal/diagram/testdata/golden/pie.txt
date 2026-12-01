@@ -1,0 +1,5 @@
+kind="pie" direction=0 size=470.00x348.00
+text "占比" x=235.00 y=20.00 anchor=0
+text "阅读：40（40.0%）" x=346.00 y=56.00 anchor=-1
+text "写作：35（35.0%）" x=346.00 y=88.00 anchor=-1
+text "修改：25（25.0%）" x=346.00 y=120.00 anchor=-1

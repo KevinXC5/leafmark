@@ -1,0 +1,14 @@
+kind="sequenceDiagram" direction=0 size=489.50x713.00
+node 甲 x=88.50 y=78.00 w=129.00 h=44.00
+node 乙 x=377.50 y=78.00 w=129.00 h=44.00
+text "问候" x=244.75 y=20.00 anchor=0
+text "你好" x=233.00 y=131.00 anchor=0
+text "收到" x=233.00 y=187.00 anchor=0
+text "备注" x=433.50 y=254.00 anchor=0
+text "loop 重试" x=51.50 y=302.00 anchor=0
+text "再问" x=233.00 y=337.00 anchor=0
+text "alt 成功" x=47.00 y=422.00 anchor=0
+text "ok" x=233.00 y=457.00 anchor=0
+text "失败" x=244.75 y=521.00 anchor=0
+text "err" x=233.00 y=553.00 anchor=0
+text "结束" x=233.00 y=633.00 anchor=0

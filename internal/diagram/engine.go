@@ -614,6 +614,7 @@ func arrange(g *Graph, m metrics) geometry {
 
 	// 子图声明了自己的走向时，内部节点按该走向重排，外层连线保持不动。
 	applySubgraphDirections(g, &geo, m)
+	applyStateNotes(g, &geo, k)
 
 	// 八、整体平移到留白之内，并算出画布大小。
 	margin := 8 * k
@@ -660,6 +661,54 @@ func arrange(g *Graph, m metrics) geometry {
 	}
 	geo.width, geo.height = x1-x0+2*margin, y1-y0+2*margin
 	return geo
+}
+
+// applyStateNotes 把状态备注排在目标状态旁，并为同侧不同高度的备注按累计高度留出垂直间距。
+func applyStateNotes(g *Graph, geo *geometry, k float32) {
+	if g.Kind != "stateDiagram" && g.Kind != "stateDiagram-v2" {
+		return
+	}
+	byID := make(map[string]int, len(g.Nodes))
+	groups := make(map[string][]int)
+	var order []string
+	for i, node := range g.Nodes {
+		byID[node.ID] = i
+		if node.Shape == ShapeNote && node.noteTarget != "" {
+			key := node.noteTarget + "\x00" + node.noteSide
+			if _, exists := groups[key]; !exists {
+				order = append(order, key)
+			}
+			groups[key] = append(groups[key], i)
+		}
+	}
+	gap := 8 * k
+	for _, key := range order {
+		indices := groups[key]
+		first := g.Nodes[indices[0]]
+		target, ok := byID[first.noteTarget]
+		if !ok {
+			continue
+		}
+		anchor := geo.nodes[target]
+		totalH := float32(0)
+		for idx, ni := range indices {
+			totalH += geo.nodes[ni].h
+			if idx > 0 {
+				totalH += gap
+			}
+		}
+		curY := anchor.y - totalH/2
+		for _, ni := range indices {
+			p := &geo.nodes[ni]
+			if first.noteSide == "left" {
+				p.x = anchor.x - anchor.w/2 - p.w/2 - 16*k
+			} else {
+				p.x = anchor.x + anchor.w/2 + p.w/2 + 16*k
+			}
+			p.y = curY + p.h/2
+			curY += p.h + gap
+		}
+	}
 }
 
 // sizeNode 按文字与外形算出节点尺寸，保证文字落在外形之内。
@@ -809,11 +858,19 @@ func applySubgraphDirections(g *Graph, geo *geometry, m metrics) {
 			groups[sg] = append(groups[sg], i)
 		}
 	}
-	for sg, ids := range groups {
+	sgOrder := make([]int, 0, len(groups))
+	for sg := range groups {
+		sgOrder = append(sgOrder, sg)
+	}
+	sort.Ints(sgOrder)
+	for _, sg := range sgOrder {
+		ids := groups[sg]
 		if len(ids) < 2 {
 			continue
 		}
-		horizontal := g.Subgraphs[sg].Direction == LeftRight || g.Subgraphs[sg].Direction == RightLeft
+		dir := g.Subgraphs[sg].Direction
+		horizontal := dir == LeftRight || dir == RightLeft
+		reverse := dir == RightLeft || dir == BottomUp
 		rank := map[int]int{}
 		for _, id := range ids {
 			rank[id] = 0
@@ -822,12 +879,20 @@ func applySubgraphDirections(g *Graph, geo *geometry, m metrics) {
 		for _, id := range ids {
 			member[id] = true
 		}
-		for _, e := range g.Edges {
-			if !member[e.from] || !member[e.to] || e.from == e.to {
-				continue
+		// 迭代松弛计算拓扑层序，最多 len(ids)-1 轮以防环。
+		for iter := 0; iter < len(ids)-1; iter++ {
+			changed := false
+			for _, e := range g.Edges {
+				if !member[e.from] || !member[e.to] || e.from == e.to {
+					continue
+				}
+				if r := rank[e.from] + max(1, e.Length); r > rank[e.to] {
+					rank[e.to] = r
+					changed = true
+				}
 			}
-			if r := rank[e.from] + max(1, e.Length); r > rank[e.to] {
-				rank[e.to] = r
+			if !changed {
+				break
 			}
 		}
 		layers := map[int][]int{}
@@ -838,17 +903,28 @@ func applySubgraphDirections(g *Graph, geo *geometry, m metrics) {
 				maxR = rank[id]
 			}
 		}
-		// 以成员原来的左上角为原点重排，外框随后按新位置重算。
+		// 记录原包围盒，重排后若变大则推开右侧/下方的外层节点，避免重叠。
 		originX, originY := geo.nodes[ids[0]].x-geo.nodes[ids[0]].w/2, geo.nodes[ids[0]].y-geo.nodes[ids[0]].h/2
+		oldMaxX, oldMaxY := geo.nodes[ids[0]].x+geo.nodes[ids[0]].w/2, geo.nodes[ids[0]].y+geo.nodes[ids[0]].h/2
 		for _, id := range ids[1:] {
 			p := geo.nodes[id]
 			originX = min(originX, p.x-p.w/2)
 			originY = min(originY, p.y-p.h/2)
+			oldMaxX = max(oldMaxX, p.x+p.w/2)
+			oldMaxY = max(oldMaxY, p.y+p.h/2)
 		}
 		main := float32(0)
 		gap := 56 * k
-		for r := 0; r <= maxR; r++ {
+		newMaxX, newMaxY := originX, originY
+		for step := 0; step <= maxR; step++ {
+			r := step
+			if reverse {
+				r = maxR - step
+			}
 			layer := layers[r]
+			if len(layer) == 0 {
+				continue
+			}
 			tall := float32(0)
 			for _, id := range layer {
 				p := geo.nodes[id]
@@ -870,25 +946,97 @@ func applySubgraphDirections(g *Graph, geo *geometry, m metrics) {
 					p.x = originX + cross + p.w/2
 					cross += p.w
 				}
+				newMaxX = max(newMaxX, p.x+p.w/2)
+				newMaxY = max(newMaxY, p.y+p.h/2)
 				if i+1 < len(layer) {
 					cross += 32 * k
 				}
 			}
 			main += tall + gap
 		}
+		shiftX := max(float32(0), newMaxX-oldMaxX)
+		shiftY := max(float32(0), newMaxY-oldMaxY)
+		if shiftX > 0 || shiftY > 0 {
+			for i := range geo.nodes {
+				if member[i] {
+					continue
+				}
+				p := &geo.nodes[i]
+				if shiftX > 0 && p.x-p.w/2 >= oldMaxX-.5 {
+					p.x += shiftX
+				}
+				if shiftY > 0 && p.y-p.h/2 >= oldMaxY-.5 {
+					p.y += shiftY
+				}
+			}
+			for i := range geo.routes {
+				r := &geo.routes[i]
+				if member[r.edge.from] || member[r.edge.to] {
+					continue
+				}
+				for j := range r.pts {
+					if shiftX > 0 && r.pts[j][0] >= oldMaxX-.5 {
+						r.pts[j][0] += shiftX
+					}
+					if shiftY > 0 && r.pts[j][1] >= oldMaxY-.5 {
+						r.pts[j][1] += shiftY
+					}
+				}
+				if len(r.labelLines) > 0 {
+					if shiftX > 0 && r.labelX >= oldMaxX-.5 {
+						r.labelX += shiftX
+					}
+					if shiftY > 0 && r.labelY >= oldMaxY-.5 {
+						r.labelY += shiftY
+					}
+				}
+			}
+		}
+		attach := func(node placed, toward [2]float32, horiz bool) [2]float32 {
+			if horiz {
+				dx := sign32(toward[0] - node.x)
+				if dx == 0 {
+					dx = 1
+				}
+				return [2]float32{node.x + dx*node.w/2, node.y}
+			}
+			dy := sign32(toward[1] - node.y)
+			if dy == 0 {
+				dy = 1
+			}
+			return [2]float32{node.x, node.y + dy*node.h/2}
+		}
 		for i := range geo.routes {
 			r := &geo.routes[i]
-			if !member[r.edge.from] || !member[r.edge.to] || r.loop {
+			if r.loop {
+				if member[r.edge.from] {
+					p := geo.nodes[r.edge.from]
+					right, reach := p.x+p.w/2, 30*k
+					r.pts = [][2]float32{{right, p.y - 7*k}, {right + reach, p.y - 22*k}, {right + reach, p.y + 22*k}, {right, p.y + 7*k}}
+					r.labelX, r.labelY = right+reach*.75+r.labelW/2, p.y
+				}
+				continue
+			}
+			inFrom, inTo := member[r.edge.from], member[r.edge.to]
+			if !inFrom && !inTo {
 				continue
 			}
 			a, b := geo.nodes[r.edge.from], geo.nodes[r.edge.to]
-			r.horizontal = horizontal
-			if horizontal {
-				y := (a.y + b.y) / 2
-				r.pts = [][2]float32{{a.x + sign32(b.x-a.x)*a.w/2, y}, {b.x - sign32(b.x-a.x)*b.w/2, y}}
+			if inFrom && inTo {
+				r.horizontal = horizontal
+				if horizontal {
+					y := (a.y + b.y) / 2
+					r.pts = [][2]float32{{a.x + sign32(b.x-a.x)*a.w/2, y}, {b.x - sign32(b.x-a.x)*b.w/2, y}}
+				} else {
+					x := (a.x + b.x) / 2
+					r.pts = [][2]float32{{x, a.y + sign32(b.y-a.y)*a.h/2}, {x, b.y - sign32(b.y-a.y)*b.h/2}}
+				}
 			} else {
-				x := (a.x + b.x) / 2
-				r.pts = [][2]float32{{x, a.y + sign32(b.y-a.y)*a.h/2}, {x, b.y - sign32(b.y-a.y)*b.h/2}}
+				// 跨子图边界的连线：更新两端贴边锚点，避免重排后连线悬空。
+				r.pts = [][2]float32{
+					attach(a, [2]float32{b.x, b.y}, r.horizontal),
+					attach(b, [2]float32{a.x, a.y}, r.horizontal),
+				}
 			}
 			if len(r.labelLines) > 0 {
 				r.labelX = (r.pts[0][0] + r.pts[1][0]) / 2
